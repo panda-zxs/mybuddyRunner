@@ -357,7 +357,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            .build-cache/bun
+            ${{ runner.os == 'Windows' && 'C:\bun-work\cache' || '.build-cache/bun' }}
             .build-cache/npm
           key: desktop-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-bun${{ env.DESKTOP_BUN_VERSION }}-${{ hashFiles('**/bun.lock', '**/bun.lockb', '**/package.json') }}
           restore-keys: |
@@ -417,10 +417,14 @@ jobs:
         if: runner.os == 'Windows' && steps.packaged.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $bunTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $env:GITHUB_WORKSPACE '.build-cache' }
-          $bunTmpDir = Join-Path $bunTmpBase 'bun-tmp'
-          $bunCacheDir = Join-Path $env:GITHUB_WORKSPACE '.build-cache\bun'
-          $bunInstallDir = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $bunTmpBase 'bun-install' }
+          # GitHub Actions Windows runners moved D: to ReFS (starting 2026-11-30);
+          # Bun 1.4.2 fails with ENOTSUP when its tempdir/cache sits on ReFS.
+          # Keep Bun's tempdir, install, and cache dirs on the NTFS system drive (C:)
+          # and install into the workspace with copyfile (no cross-volume/ReFS hardlinks).
+          $bunWorkBase = Join-Path ($env:SystemDrive + '\') 'bun-work'
+          $bunTmpDir = Join-Path $bunWorkBase 'tmp'
+          $bunCacheDir = Join-Path $bunWorkBase 'cache'
+          $bunInstallDir = if ($env:BUN_INSTALL -and $env:BUN_INSTALL.StartsWith($env:SystemDrive, [System.StringComparison]::OrdinalIgnoreCase)) { $env:BUN_INSTALL } else { Join-Path $bunWorkBase 'install' }
           New-Item -ItemType Directory -Force -Path $bunTmpDir, $bunCacheDir, $bunInstallDir | Out-Null
           $env:BUN_TMPDIR = $bunTmpDir
           $env:BUN_INSTALL = $bunInstallDir
@@ -432,8 +436,9 @@ jobs:
           Set-Location $env:SOURCE_DIR
           node -p "'Node architecture: ' + process.arch"
           bun -e "console.log('Bun architecture: ' + process.arch)"
-          Write-Host "Bun dirs: TMPDIR=$env:BUN_TMPDIR INSTALL=$env:BUN_INSTALL CACHE=$env:BUN_INSTALL_CACHE_DIR"
-          bun install --frozen-lockfile --network-concurrency=16
+          $fsInfo = try { (Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):$($_.FileSystem)" }) -join ' ' } catch { 'unknown' }
+          Write-Host "Volumes: $fsInfo | Bun dirs: TMPDIR=$env:BUN_TMPDIR INSTALL=$env:BUN_INSTALL CACHE=$env:BUN_INSTALL_CACHE_DIR"
+          bun install --frozen-lockfile --network-concurrency=16 --backend=copyfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node "$env:GITHUB_WORKSPACE/scripts/install-target-codex.mjs" "$env:SOURCE_DIR" "${{ matrix.platform }}" "${{ matrix.arch }}"
       - name: Apply task-managed MyBuddy version

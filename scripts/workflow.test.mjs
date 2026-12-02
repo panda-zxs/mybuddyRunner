@@ -169,6 +169,8 @@ test("uses native stable Windows ARM64 tools and propagates install failure from
   assert.match(install, /BUN_TMPDIR=/);
   assert.match(install, /BUN_INSTALL=/);
   assert.match(install, /BUN_INSTALL_CACHE_DIR=/);
+  assert.match(install, /SystemDrive/);
+  assert.match(install, /--backend=copyfile/);
   assert.match(install, /MYBUDDY_BUILD_BUN_EXECUTABLE=.*Get-Command bun -CommandType Application/);
   assert.match(install, /if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
 });
