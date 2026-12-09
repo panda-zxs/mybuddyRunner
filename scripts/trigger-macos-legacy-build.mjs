@@ -242,7 +242,7 @@ function createGitArchive(repoDir, commit, prefix, outputPath) {
   );
 }
 
-async function githubApi(path, { method = "GET", token, body = null, fetchImpl = fetch } = {}) {
+async function githubApi(path, { method = "GET", token, body = null, fetchImpl = fetch, wait = delay, maxAttempts = 4 } = {}) {
   const url = `https://api.github.com${path}`;
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -255,17 +255,38 @@ async function githubApi(path, { method = "GET", token, body = null, fetchImpl =
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
   }
-  const response = await fetchImpl(url, init);
-  const text = await response.text().catch(() => "");
-  if (!response.ok) {
-    const hint =
-      response.status === 403 && path.includes("/dispatches")
-        ? " (your local GitHub token may lack Actions write / workflow scope; grant Actions: Read and write or set GITHUB_TOKEN)"
-        : "";
-    throw new Error(`GitHub API ${method} ${path} failed (${response.status}): ${text.slice(0, 300)}${hint}`);
+  const attempts = method === "GET" ? Math.max(1, maxAttempts) : 1;
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, init);
+      const text = await response.text().catch(() => "");
+      if (!response.ok) {
+        const retryable = [408, 429, 500, 502, 503, 504].includes(response.status);
+        const hint =
+          response.status === 403 && path.includes("/dispatches")
+            ? " (your local GitHub token may lack Actions write / workflow scope; grant Actions: Read and write or set GITHUB_TOKEN)"
+            : "";
+        const err = new Error(`GitHub API ${method} ${path} failed (${response.status}): ${text.slice(0, 300)}${hint}`);
+        if (retryable && attempt < attempts) {
+          lastError = err;
+          await wait(1500 * attempt);
+          continue;
+        }
+        throw err;
+      }
+      if (!text) return null;
+      return JSON.parse(text);
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts && !String(error?.message || "").startsWith("GitHub API ")) {
+        await wait(1500 * attempt);
+        continue;
+      }
+      throw error;
+    }
   }
-  if (!text) return null;
-  return JSON.parse(text);
+  throw lastError;
 }
 
 export async function findDispatchedRun({ repo, runNonce, token, startedAtMs, fetchImpl = fetch, wait = delay, timeoutMs = RUN_DISCOVERY_TIMEOUT_MS }) {
@@ -294,16 +315,20 @@ export async function waitForRunCompletion({ repo, runId, token, fetchImpl = fet
   const deadline = Date.now() + timeoutMs;
   let lastSummary = "";
   while (Date.now() < deadline) {
-    const run = await githubApi(`/repos/${repo}/actions/runs/${runId}`, { token, fetchImpl });
-    const jobsPayload = await githubApi(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=20`, { token, fetchImpl });
-    const jobs = (jobsPayload?.jobs || []).map((job) => `${job.name}:${job.conclusion || job.status}`).join(" | ");
-    const summary = `[${run.status}${run.conclusion ? `/${run.conclusion}` : ""}] ${jobs}`;
-    if (summary !== lastSummary) {
-      console.log(`CI status: ${summary}`);
-      lastSummary = summary;
-    }
-    if (run.status === "completed") {
-      return { run, jobs: jobsPayload?.jobs || [] };
+    try {
+      const run = await githubApi(`/repos/${repo}/actions/runs/${runId}`, { token, fetchImpl, wait });
+      const jobsPayload = await githubApi(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=20`, { token, fetchImpl, wait });
+      const jobs = (jobsPayload?.jobs || []).map((job) => `${job.name}:${job.conclusion || job.status}`).join(" | ");
+      const summary = `[${run.status}${run.conclusion ? `/${run.conclusion}` : ""}] ${jobs}`;
+      if (summary !== lastSummary) {
+        console.log(`CI status: ${summary}`);
+        lastSummary = summary;
+      }
+      if (run.status === "completed") {
+        return { run, jobs: jobsPayload?.jobs || [] };
+      }
+    } catch (error) {
+      console.warn(`Transient poll error (${error.message}); will retry...`);
     }
     await wait(pollIntervalMs);
   }
