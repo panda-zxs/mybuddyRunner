@@ -562,6 +562,11 @@ test("macos-legacy-build.yml reuses MYBUDDY_BUILD_SECRET without new OSS secrets
     }
   }
 
+  const uploadStep = parsed.jobs.build.steps.find((s) => s.name === "Verify signed app and upload DMG via Update Server to OSS");
+  assert.ok(uploadStep, "upload step must exist");
+  assert.match(uploadStep.run || "", /xcrun stapler validate "\$APP_BUNDLE"/);
+  assert.doesNotMatch(uploadStep.run || "", /xcrun stapler validate "\$DMG_FILE"/);
+
   const cleanupSigning = parsed.jobs.build.steps.find((s) => s.name === "Clean up macOS signing material");
   assert.equal(cleanupSigning?.if, "always()");
 

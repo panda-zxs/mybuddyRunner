@@ -393,7 +393,7 @@ jobs:
             echo "No stapler result recorded."
           fi
 
-      - name: Verify notarized DMG and upload via Update Server to OSS
+      - name: Verify signed app and upload DMG via Update Server to OSS
         timeout-minutes: 15
         shell: bash
         env:
@@ -403,8 +403,22 @@ jobs:
           MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
         run: |
           DMG_FILE="src/out/MyBuddy-${APP_VERSION}-mac-${TARGET_ARCH}.dmg"
-          test -f "$DMG_FILE" || { echo "::error::Expected DMG not found at $DMG_FILE"; ls -la src/out || true; exit 1; }
-          xcrun stapler validate "$DMG_FILE"
+          test -s "$DMG_FILE" || { echo "::error::Expected non-empty DMG not found at $DMG_FILE"; ls -la src/out || true; exit 1; }
+          APP_BUNDLE=""
+          for candidate in "src/out/mac-${TARGET_ARCH}/MyBuddy.app" "src/out/mac/MyBuddy.app"; do
+            if [ -d "$candidate" ]; then
+              APP_BUNDLE="$candidate"
+              break
+            fi
+          done
+          test -n "$APP_BUNDLE" || { echo "::error::Expected signed MyBuddy.app not found under src/out"; ls -la src/out || true; exit 1; }
+          MIN_OS="$(defaults read "$PWD/$APP_BUNDLE/Contents/Info.plist" LSMinimumSystemVersion)"
+          echo "Verified MyBuddy.app LSMinimumSystemVersion=$MIN_OS ($APP_BUNDLE)"
+          [ "$MIN_OS" = "11.0" ] || { echo "::error::Expected LSMinimumSystemVersion=11.0, got $MIN_OS"; exit 1; }
+          # afterSign.js notarizes and staples MyBuddy.app before DMG packaging
+          # (matching platform.yml); validate the stapled .app bundle here.
+          xcrun stapler validate "$APP_BUNDLE"
+          spctl --assess --type open --context context:primary-signature "$APP_BUNDLE"
           mkdir -p legacy-results
           if [ "$ALLOW_OVERWRITE" = "true" ]; then
             node scripts/legacy-transfer.mjs upload-release \
