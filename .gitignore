@@ -6,3 +6,7 @@ core-input/
 dist/
 desktop-dist/
 node_modules/
+.env.legacy-build
+.env.legacy-build.local
+legacy-result-*.json
+legacy-release-links.json

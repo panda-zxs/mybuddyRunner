@@ -1,0 +1,49 @@
+{
+  "repository": "eugeneware/ffmpeg-static",
+  "targets": {
+    "darwin-arm64": {
+      "release": "b4.4",
+      "archive": {
+        "id": 38850898,
+        "name": "darwin-arm64.gz",
+        "size": 15728771,
+        "sha256": "daa908133ab580a25a0e7507aabd27fec1331ce50637b0d2ce3cc80224c7c2b4"
+      },
+      "binarySha256": "a2ad6f0fc42a3c8f5183ef1d53e906d6bb35478d14a6b67175c30ce6c17e9214",
+      "license": {
+        "id": 58328065,
+        "name": "darwin-arm64.LICENSE",
+        "size": 4376,
+        "sha256": "cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2"
+      },
+      "readme": {
+        "id": 38850899,
+        "name": "darwin-arm64.README",
+        "size": 1790,
+        "sha256": "23acb64dd26d33cd86abb0813de8956e49df569c5d7e1768310732b3cc23998e"
+      }
+    },
+    "darwin-x64": {
+      "release": "b6.1.1",
+      "archive": {
+        "id": 316528367,
+        "name": "ffmpeg-darwin-x64.gz",
+        "size": 25296431,
+        "sha256": "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106"
+      },
+      "binarySha256": "ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894",
+      "license": {
+        "id": 316528264,
+        "name": "darwin-x64.LICENSE",
+        "size": 4346,
+        "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+      },
+      "readme": {
+        "id": 316528268,
+        "name": "darwin-x64.README",
+        "size": 6227,
+        "sha256": "e88a0325f8e5b75210355e37341824f074d3cd82def2125be54c914b62848a36"
+      }
+    }
+  }
+}

@@ -1,0 +1,498 @@
+name: MyBuddy macOS Legacy Build (macOS 11+)
+run-name: MyBuddy macOS Legacy Build (${{ inputs.version }} / ${{ inputs.run_nonce }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Desktop SemVer version (e.g. 1.1.187-legacy.1)
+        required: true
+        type: string
+      core_version:
+        description: Concrete Core version tag (e.g. v0.2.31)
+        required: true
+        type: string
+      targets:
+        description: macOS target architectures
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - arm64
+          - x64
+      run_nonce:
+        description: Unique nonce matching temporary private source archives in OSS
+        required: true
+        type: string
+      desktop_source_sha256:
+        description: Expected SHA-256 of mybuddy.tar.gz
+        required: true
+        type: string
+      core_source_sha256:
+        description: Expected SHA-256 of mybuddyCore.tar.gz
+        required: true
+        type: string
+      source_commits:
+        description: Optional <desktop_sha>:<core_sha> audit metadata
+        required: false
+        default: ''
+        type: string
+      allow_overwrite:
+        description: Allow overwriting an existing version in OSS
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mybuddy-macos-legacy-${{ inputs.version }}-${{ inputs.run_nonce }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      core_version: ${{ steps.plan.outputs.core_version }}
+      run_nonce: ${{ steps.plan.outputs.run_nonce }}
+      desktop_source_sha256: ${{ steps.plan.outputs.desktop_source_sha256 }}
+      core_source_sha256: ${{ steps.plan.outputs.core_source_sha256 }}
+      source_commits: ${{ steps.plan.outputs.source_commits }}
+      allow_overwrite: ${{ steps.plan.outputs.allow_overwrite }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - id: plan
+        name: Validate inputs and build macOS matrix
+        run: node scripts/legacy-prepare.mjs
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CORE_VERSION: ${{ inputs.core_version }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_RUN_NONCE: ${{ inputs.run_nonce }}
+          INPUT_DESKTOP_SOURCE_SHA256: ${{ inputs.desktop_source_sha256 }}
+          INPUT_CORE_SOURCE_SHA256: ${{ inputs.core_source_sha256 }}
+          INPUT_SOURCE_COMMITS: ${{ inputs.source_commits }}
+          INPUT_ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
+
+  build:
+    name: Build macOS (${{ matrix.arch }})
+    environment: MYBUDDY
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      UPDATE_SERVER_URL: ${{ secrets.MYBUDDY_UPDATE_SERVER_URL }}
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.build-cache/bun
+      npm_config_cache: ${{ github.workspace }}/.build-cache/npm
+      ELECTRON_CACHE: ${{ github.workspace }}/.build-cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.build-cache/electron-builder
+      DESKTOP_BUN_VERSION: '1.4.2'
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Verify native macOS runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          node -e 'console.log(`macOS legacy build host=${process.arch}, target=${process.env.EXPECTED_ARCH}`); if (process.arch !== process.env.EXPECTED_ARCH) { console.error("::error::Runner architecture mismatch"); process.exit(1); }'
+
+      - name: Download and verify private source archives via Update Server
+        timeout-minutes: 10
+        shell: bash
+        env:
+          RUN_NONCE: ${{ needs.prepare.outputs.run_nonce }}
+          DESKTOP_SOURCE_SHA256: ${{ needs.prepare.outputs.desktop_source_sha256 }}
+          CORE_SOURCE_SHA256: ${{ needs.prepare.outputs.core_source_sha256 }}
+          MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+        run: |
+          node scripts/legacy-transfer.mjs download-nonce-sources \
+            "$RUN_NONCE" \
+            desktop-source.tar.gz "$DESKTOP_SOURCE_SHA256" \
+            core-source.tar.gz "$CORE_SOURCE_SHA256"
+
+      - name: Extract Core and Desktop source archives
+        shell: bash
+        run: |
+          mkdir -p core-src src
+          tar -xzf core-source.tar.gz --strip-components=1 -C core-src
+          tar -xzf desktop-source.tar.gz --strip-components=1 -C src
+          rm -f core-source.tar.gz desktop-source.tar.gz
+          test -f core-src/Cargo.toml
+          test -f src/package.json
+          test -f src/packages/desktop/electron-builder.yml
+
+      - name: Apply Core version
+        shell: bash
+        env:
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+        run: node scripts/legacy-set-version.mjs core core-src "$CORE_VERSION"
+
+      - name: Restore compiled legacy Core binary
+        id: core-bin-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: core-bin
+          key: legacy-core-bin-v1-${{ matrix.target }}-${{ needs.prepare.outputs.core_source_sha256 }}-${{ needs.prepare.outputs.core_version }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.core-bin-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: '1.95.0'
+          targets: ${{ matrix.rustTarget }}
+
+      - name: Cache legacy Core Rust dependencies
+        if: steps.core-bin-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: core-src -> target
+          prefix-key: mybuddy-legacy-core-v1
+          key: ${{ matrix.target }}-macos11
+          cache-on-failure: true
+
+      - name: Build legacy Core binary (MACOSX_DEPLOYMENT_TARGET=11.0)
+        if: steps.core-bin-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rustTarget }}
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          (cd core-src && cargo build --locked --release --target "$RUST_TARGET" -p mybuddy-core-app)
+          mkdir -p core-bin
+          cp "core-src/target/$RUST_TARGET/release/mybuddy-core" core-bin/mybuddy-core
+          chmod 755 core-bin/mybuddy-core
+          otool -l core-bin/mybuddy-core | grep -A 3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' || true
+
+      - name: Save compiled legacy Core binary
+        if: steps.core-bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: core-bin
+          key: ${{ steps.core-bin-cache.outputs.cache-primary-key }}
+
+      - name: Prepare legacy Core managed resources (Node 22.23.5)
+        timeout-minutes: 10
+        shell: bash
+        env:
+          TASK_CORE_BINARY: ${{ github.workspace }}/core-bin/mybuddy-core
+        run: node scripts/prepare-core-bundle.mjs mybuddy-core core-bundle
+
+      - name: Install Bun from GitHub
+        id: bun-primary
+        uses: oven-sh/setup-bun@v2
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          bun-version: ${{ env.DESKTOP_BUN_VERSION }}
+
+      - name: Install Bun from official npm fallback
+        if: steps.bun-primary.outcome == 'failure'
+        timeout-minutes: 5
+        run: node scripts/setup-bun-fallback.mjs install
+
+      - name: Verify Bun version and host architecture
+        run: node scripts/setup-bun-fallback.mjs verify
+
+      - name: Restore legacy video encoder bundle
+        id: video-tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: src/resources/video-tools/darwin-${{ matrix.arch }}
+          key: legacy-video-tools-v1-darwin-${{ matrix.arch }}-${{ hashFiles('scripts/legacy-video-tools-release.json', 'scripts/legacy-prefetch-video-tools.mjs') }}
+
+      - name: Prepare verified legacy video encoder bundle
+        timeout-minutes: 6
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/legacy-prefetch-video-tools.mjs src "$TARGET_ARCH"
+
+      - name: Save legacy video encoder bundle
+        if: steps.video-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src/resources/video-tools/darwin-${{ matrix.arch }}
+          key: ${{ steps.video-tools-cache.outputs.cache-primary-key }}
+
+      - name: Cache Desktop package downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build-cache/bun
+            .build-cache/npm
+          key: legacy-desktop-packages-v1-${{ matrix.target }}-bun${{ env.DESKTOP_BUN_VERSION }}-${{ hashFiles('src/bun.lock', 'src/bun.lockb', 'src/package.json') }}
+          restore-keys: |
+            legacy-desktop-packages-v1-${{ matrix.target }}-bun${{ env.DESKTOP_BUN_VERSION }}-
+
+      - name: Cache Electron tool downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build-cache/electron
+            .build-cache/electron-builder
+          key: legacy-desktop-tools-v1-${{ matrix.target }}-bun${{ env.DESKTOP_BUN_VERSION }}-${{ hashFiles('src/bun.lock', 'src/bun.lockb', 'src/packages/desktop/package.json') }}
+          restore-keys: |
+            legacy-desktop-tools-v1-${{ matrix.target }}-bun${{ env.DESKTOP_BUN_VERSION }}-
+
+      - name: Install Desktop dependencies
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          cd src
+          bun install --frozen-lockfile
+          node "$GITHUB_WORKSPACE/scripts/install-target-codex.mjs" "$PWD" darwin "$TARGET_ARCH"
+
+      - name: Apply legacy Desktop version
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/legacy-set-version.mjs desktop src "$APP_VERSION"
+
+      - name: Prepare verified Electron compiler and packaging archive
+        timeout-minutes: 10
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prefetch-electron.mjs src darwin "$TARGET_ARCH"
+
+      - name: Setup macOS code signing
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'temp-keychain-password' }}
+        run: |
+          if [ -n "$BUILD_CERTIFICATE_BASE64" ]; then
+            umask 077
+            KEYCHAIN_PATH="$RUNNER_TEMP/mybuddy-signing.keychain-db"
+            trap 'rm -f "$RUNNER_TEMP/certificate.p12"' EXIT
+            printf '%s' "$BUILD_CERTIFICATE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/certificate.p12" \
+              || { echo "::error::BUILD_CERTIFICATE_BASE64 is not valid base64"; exit 1; }
+            [ "$(head -c 2 "$RUNNER_TEMP/certificate.p12" | xxd -p)" = "3082" ] \
+              || { echo "::error::Decoded certificate is not a valid PKCS#12(DER) file"; exit 1; }
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security show-keychain-info "$KEYCHAIN_PATH"
+            security default-keychain -s "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/certificate.p12"
+            echo "CSC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+            echo "MYBUDDY_MAC_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
+            echo "Certificate imported; release signing enabled"
+          else
+            echo "::error::BUILD_CERTIFICATE_BASE64 secret is missing in MYBUDDY environment"
+            exit 1
+          fi
+
+      - name: Prepare notary API key
+        shell: bash
+        env:
+          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
+        run: |
+          if [ -n "$NOTARY_API_KEY_P8_BASE64" ]; then
+            printf '%s' "$NOTARY_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/notary-key.p8" \
+              || { echo "::error::NOTARY_API_KEY_P8_BASE64 is not valid base64"; exit 1; }
+            head -1 "$RUNNER_TEMP/notary-key.p8" | grep -q "BEGIN PRIVATE KEY" \
+              || { echo "::error::Decoded notary key is not a .p8 PEM file"; exit 1; }
+            chmod 600 "$RUNNER_TEMP/notary-key.p8"
+            echo "NOTARY_API_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
+            echo "Notary API key prepared"
+          fi
+
+      - name: Verify macOS signing before Desktop build
+        timeout-minutes: 3
+        shell: bash
+        env:
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'temp-keychain-password' }}
+          SIGNING_IDENTITY: ${{ secrets.IDENTITY }}
+        run: |
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$CSC_KEYCHAIN"
+          test -n "$SIGNING_IDENTITY" || { echo "::error::IDENTITY is required for release signing"; exit 1; }
+          SIGNING_PROBE="$RUNNER_TEMP/mybuddy-signing-probe"
+          trap 'rm -f "$SIGNING_PROBE"' EXIT
+          cp /usr/bin/true "$SIGNING_PROBE"
+          codesign --force --sign "$SIGNING_IDENTITY" --keychain "$CSC_KEYCHAIN" --timestamp --options runtime "$SIGNING_PROBE"
+          codesign --verify --strict "$SIGNING_PROBE"
+          echo "Signing preflight passed"
+
+      - name: Build, sign and notarize legacy macOS Desktop
+        timeout-minutes: 50
+        shell: bash
+        env:
+          DESKTOP_CMD: ${{ matrix.desktopCommand }}
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+          WPS365_APP_SECRET: ${{ secrets.WPS365_APP_SECRET }}
+          MYBUDDY_FEEDBACK_BASE_URL: ${{ secrets.MYBUDDY_UPDATE_SERVER_URL != '' && format('{0}/releases/stable', secrets.MYBUDDY_UPDATE_SERVER_URL) || '' }}
+          MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS: ${{ secrets.MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS }}
+          MYBUDDY_PILOT_OSS_HOST: ${{ vars.MYBUDDY_PILOT_OSS_HOST }}
+          MYBUDDY_BACKEND_LOCAL_BUNDLE_DIR: ${{ github.workspace }}/core-bundle
+          MYBUDDY_BACKEND_ARCH: ${{ matrix.arch }}
+          MYBUDDY_BACKEND_VERSION: ${{ needs.prepare.outputs.core_version }}
+          NODE_OPTIONS: --max-old-space-size=8192
+          npm_config_arch: ${{ matrix.arch }}
+          npm_config_target_arch: ${{ matrix.arch }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
+          npm_config_electron_builder_binaries_mirror: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
+          npm_config_disturl: https://registry.npmmirror.com/-/binary/node
+          IDENTITY: ${{ secrets.IDENTITY }}
+          CSC_NAME: ${{ secrets.IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.TEAM_ID }}
+          CI: 'true'
+        run: |
+          cd src
+          export DEBUG=electron-osx-sign
+          install -d -m 700 "$RUNNER_TEMP/mybuddy-macos-tools"
+          install -m 755 "$GITHUB_WORKSPACE/scripts/macos-tools/xcrun" "$RUNNER_TEMP/mybuddy-macos-tools/xcrun"
+          export MYBUDDY_STAPLER_NODE="$(command -v node)"
+          export MYBUDDY_STAPLER_HELPER="$GITHUB_WORKSPACE/scripts/macos-stapler.mjs"
+          export MYBUDDY_STAPLER_LOG="$RUNNER_TEMP/mybuddy-macos-tools/stapler.jsonl"
+          export PATH="$RUNNER_TEMP/mybuddy-macos-tools:$PATH"
+          # shellcheck disable=SC2086
+          node "$GITHUB_WORKSPACE/scripts/build-progress.mjs" $DESKTOP_CMD
+
+      - name: Show macOS stapler diagnostics
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/mybuddy-macos-tools/stapler.jsonl" ]; then
+            echo "Apple stapler results:"
+            cat "$RUNNER_TEMP/mybuddy-macos-tools/stapler.jsonl"
+          else
+            echo "No stapler result recorded."
+          fi
+
+      - name: Verify notarized DMG and upload via Update Server to OSS
+        timeout-minutes: 15
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          ALLOW_OVERWRITE: ${{ needs.prepare.outputs.allow_overwrite }}
+          MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+        run: |
+          DMG_FILE="src/out/MyBuddy-${APP_VERSION}-mac-${TARGET_ARCH}.dmg"
+          test -f "$DMG_FILE" || { echo "::error::Expected DMG not found at $DMG_FILE"; ls -la src/out || true; exit 1; }
+          xcrun stapler validate "$DMG_FILE"
+          mkdir -p legacy-results
+          if [ "$ALLOW_OVERWRITE" = "true" ]; then
+            node scripts/legacy-transfer.mjs upload-release \
+              "$DMG_FILE" "$APP_VERSION" "$TARGET_ARCH" \
+              --allow-overwrite \
+              --result-json "legacy-results/result-${TARGET_ARCH}.json"
+          else
+            node scripts/legacy-transfer.mjs upload-release \
+              "$DMG_FILE" "$APP_VERSION" "$TARGET_ARCH" \
+              --result-json "legacy-results/result-${TARGET_ARCH}.json"
+          fi
+
+      - name: Upload release metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-result-${{ matrix.arch }}
+          path: legacy-results/result-${{ matrix.arch }}.json
+          retention-days: 30
+
+      - name: Clean up macOS signing material
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8"
+          if [ -f "$RUNNER_TEMP/mybuddy-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/mybuddy-signing.keychain-db"
+          fi
+
+  finalize:
+    name: Cleanup temporary sources & publish summary
+    environment: MYBUDDY
+    needs: [prepare, build]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UPDATE_SERVER_URL: ${{ secrets.MYBUDDY_UPDATE_SERVER_URL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Delete temporary private source archives via Update Server
+        if: always()
+        shell: bash
+        env:
+          RUN_NONCE: ${{ needs.prepare.outputs.run_nonce }}
+          MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+        run: node scripts/legacy-transfer.mjs delete-nonce-sources "$RUN_NONCE"
+
+      - name: Download release metadata artifacts
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: legacy-result-*
+          path: legacy-results
+          merge-multiple: true
+
+      - name: Publish manifest and job summary
+        if: needs.build.result == 'success'
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          SOURCE_COMMITS: ${{ needs.prepare.outputs.source_commits }}
+          MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+        run: |
+          node scripts/legacy-transfer.mjs finalize-manifest \
+            legacy-results "$APP_VERSION" "$CORE_VERSION" legacy-release-links.json \
+            --source-commits "$SOURCE_COMMITS"
+
+      - name: Upload consolidated release links artifact
+        if: needs.build.result == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-release-links
+          path: legacy-release-links.json
+          retention-days: 30
+
+      - name: Propagate build failure status
+        if: needs.build.result != 'success'
+        shell: bash
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          echo "::error::macOS legacy build finished with result=$BUILD_RESULT"
+          exit 1
