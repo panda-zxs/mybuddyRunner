@@ -11,7 +11,7 @@ const targetDefinitions = {
 
 const minimumCoreVersion = [0, 2, 2];
 const tauriTargets = new Set(["darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64"]);
-const schema4DesktopBranches = new Set(["master", "tauri", "electron"]);
+const schema4DesktopBranches = new Set(["master", "integration", "tauri", "electron"]);
 const desktopRuntimes = new Set(["electron", "tauri"]);
 
 function resolveDesktopSelection(plan) {

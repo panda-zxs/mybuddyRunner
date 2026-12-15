@@ -126,16 +126,21 @@ jobs:
         if: steps.packaged.outputs.cache-hit != 'true'
         shell: bash
         run: node scripts/set-core-version.mjs "$SOURCE_DIR" "${{ inputs.core_tag }}"
+      - name: Resolve Core workspace layout
+        id: core-layout
+        if: steps.packaged.outputs.cache-hit != 'true'
+        shell: bash
+        run: node scripts/resolve-core-layout.mjs "$SOURCE_DIR" "1.95.0"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.packaged.outputs.cache-hit != 'true'
         with:
-          toolchain: "1.95.0"
+          toolchain: ${{ steps.core-layout.outputs.toolchain }}
           targets: ${{ matrix.rustTarget }}
       - name: Cache Core release dependencies
         if: steps.packaged.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          workspaces: core-src -> target
+          workspaces: ${{ steps.core-layout.outputs.cache_workspace }}
           prefix-key: mybuddy-core-release-v1
           key: ${{ matrix.target }}-${{ matrix.rustflags || 'default' }}-${{ matrix.useCross || false }}-${{ env.CROSS_GIT_REV }}
           cache-on-failure: true
@@ -159,9 +164,9 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
         run: |
           if [ "${{ matrix.useCross || false }}" = true ]; then
-            (cd "$SOURCE_DIR" && cross build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
+            (cd "$CORE_CARGO_DIR" && cross build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
           else
-            (cd "$SOURCE_DIR" && cargo build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
+            (cd "$CORE_CARGO_DIR" && cargo build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
           fi
       - name: Verify Core Linux GLIBC baseline
         if: runner.os == 'Linux' && steps.packaged.outputs.cache-hit != 'true'
@@ -169,19 +174,19 @@ jobs:
         run: |
           LIMIT=GLIBC_2.34
           if [ "${{ matrix.target }}" = linux-arm64 ]; then LIMIT=GLIBC_2.30; fi
-          bash "$SOURCE_DIR/scripts/check-glibc-baseline.sh" "$SOURCE_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}" "$LIMIT"
+          bash "$SOURCE_DIR/scripts/check-glibc-baseline.sh" "$CORE_CARGO_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}" "$LIMIT"
       - name: Package Core on Unix
         if: runner.os != 'Windows' && steps.packaged.outputs.cache-hit != 'true'
         shell: bash
         run: |
           mkdir dist
-          (cd "$SOURCE_DIR/target/${{ matrix.rustTarget }}/release" && zip -q -j "$GITHUB_WORKSPACE/dist/mybuddy-core-${{ matrix.target }}.zip" "${{ matrix.binary }}")
+          (cd "$CORE_CARGO_DIR/target/${{ matrix.rustTarget }}/release" && zip -q -j "$GITHUB_WORKSPACE/dist/mybuddy-core-${{ matrix.target }}.zip" "${{ matrix.binary }}")
       - name: Package Core on Windows
         if: runner.os == 'Windows' && steps.packaged.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path "$env:SOURCE_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}" -DestinationPath "dist/mybuddy-core-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path "$env:CORE_CARGO_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}" -DestinationPath "dist/mybuddy-core-${{ matrix.target }}.zip" -Force
       - name: Save packaged Core files before upload
         if: steps.packaged.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

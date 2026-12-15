@@ -116,6 +116,17 @@ test('routes schema 4 desktop and bundle plans using their frozen runtime', () =
   assert.equal(matrices(masterElectronPlan).desktopBranch, 'master');
   assert.equal(matrices(masterElectronPlan).desktopRuntime, 'electron');
 
+  const integrationElectronPlan = validatePlan(plan('bundle', {
+    schemaVersion: 4,
+    channel: 'stable',
+    desktopBranch: 'integration',
+    desktopRuntime: 'electron',
+    sources: { core: { ...core, branch: 'integration' }, desktop: { ...desktop, branch: 'integration' } },
+    targets: ['darwin-arm64', 'windows-x64', 'linux-x64', 'linux-arm64'],
+  }), id);
+  assert.equal(matrices(integrationElectronPlan).desktopBranch, 'integration');
+  assert.equal(matrices(integrationElectronPlan).desktopRuntime, 'electron');
+
   const tauriBranchPlan = validatePlan(plan('bundle', {
     schemaVersion: 4,
     channel: 'stable',

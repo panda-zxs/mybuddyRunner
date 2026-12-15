@@ -21,6 +21,30 @@ stage() {
   echo "::endgroup::"
   return "$status"
 }
+if [ ! -f Cargo.toml ] && [ -f codex-rs/Cargo.toml ]; then
+  if [ -f scripts/check-guardrails.py ]; then
+    stage 'Core guardrails' python3 scripts/check-guardrails.py
+  fi
+  cd codex-rs
+  stage 'Core workspace check' cargo check --workspace --locked
+  stage 'Core mybuddy tests' cargo test --locked \
+    -p mybuddy-stream-protocol \
+    -p mybuddy-llm-protocol \
+    -p mybuddy-model-runtime \
+    -p mybuddy-engine-ext \
+    -p mybuddy-auth \
+    -p mybuddy-user-terminal \
+    -p mybuddy-market-authoring \
+    -p mybuddy-remote-ssh \
+    -p mybuddy-remote-control \
+    -p mybuddy-ext-media \
+    -p mybuddy-ext-cron \
+    -p mybuddy-ext-channel \
+    -p mybuddy-ext-office \
+    -p mybuddy-ext-os-stt \
+    -p mybuddy-core-app
+  exit 0
+fi
 stage 'Core format' cargo fmt --all -- --check
 stage 'Core Clippy' cargo clippy --workspace --locked -- -D warnings
 if command -v cargo-nextest >/dev/null 2>&1; then

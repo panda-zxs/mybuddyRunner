@@ -81,7 +81,7 @@ jobs:
         with:
           path: .core-verification
           # Exact match only; packaging changes do not invalidate verification.
-          key: core-verified-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24.04-rust${{ steps.config.outputs.toolchain }}-${{ needs.prepare.outputs.core_commit }}-${{ hashFiles('scripts/verify-core.sh', 'scripts/core-verification.json', 'scripts/download.mjs', 'scripts/download-retry.mjs', 'scripts/plan.mjs') }}
+          key: core-verified-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24.04-rust${{ steps.config.outputs.toolchain }}-${{ needs.prepare.outputs.core_commit }}-${{ hashFiles('scripts/verify-core.sh', 'scripts/core-verification.json', 'scripts/download.mjs', 'scripts/download-retry.mjs', 'scripts/plan.mjs', 'scripts/resolve-core-layout.mjs') }}
       - name: Download frozen Core source for verification
         if: steps.verified.outputs.cache-hit != 'true'
         run: node scripts/download.mjs source core core-source.zip
@@ -102,10 +102,15 @@ jobs:
         if: steps.verified.outputs.cache-hit != 'true'
         shell: bash
         run: node scripts/set-core-version.mjs "$SOURCE_DIR" "${{ needs.prepare.outputs.core_tag }}"
+      - name: Resolve Core workspace layout
+        id: core-layout
+        if: steps.verified.outputs.cache-hit != 'true'
+        shell: bash
+        run: node scripts/resolve-core-layout.mjs "$SOURCE_DIR" "${{ steps.config.outputs.toolchain }}"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.verified.outputs.cache-hit != 'true'
         with:
-          toolchain: ${{ steps.config.outputs.toolchain }}
+          toolchain: ${{ steps.core-layout.outputs.toolchain }}
           components: rustfmt, clippy
       - uses: taiki-e/install-action@nextest
         if: steps.verified.outputs.cache-hit != 'true'
@@ -113,7 +118,7 @@ jobs:
         if: steps.verified.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          workspaces: core-verify-src -> target
+          workspaces: ${{ steps.core-layout.outputs.cache_workspace }}
           prefix-key: mybuddy-core-verify-v1
           cache-on-failure: true
           cache-bin: false
