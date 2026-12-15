@@ -122,6 +122,10 @@ jobs:
           prefix-key: mybuddy-core-verify-v1
           cache-on-failure: true
           cache-bin: false
+      - name: Install Core Linux build dependencies (v5)
+        if: steps.verified.outputs.cache-hit != 'true' && steps.core-layout.outputs.layout == 'codex-v5'
+        shell: bash
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev libssl-dev libdbus-1-dev cmake
       - name: Verify Core formatting, lint and workspace tests
         if: steps.verified.outputs.cache-hit != 'true'
         shell: bash

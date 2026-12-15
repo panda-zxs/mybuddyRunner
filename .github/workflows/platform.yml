@@ -150,6 +150,10 @@ jobs:
         if: runner.os == 'Windows' && steps.packaged.outputs.cache-hit != 'true'
         shell: pwsh
         run: Remove-Item 'C:\Program Files\Git\usr\bin\link.exe' -Force -ErrorAction SilentlyContinue
+      - name: Install Core Linux build dependencies (v5)
+        if: runner.os == 'Linux' && matrix.useCross != true && steps.packaged.outputs.cache-hit != 'true' && steps.core-layout.outputs.layout == 'codex-v5'
+        shell: bash
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev libssl-dev libdbus-1-dev cmake
       - name: Install pinned Linux arm64 cross tool
         if: matrix.useCross == true && steps.packaged.outputs.cache-hit != 'true'
         shell: bash
@@ -164,6 +168,19 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
         run: |
           if [ "${{ matrix.useCross || false }}" = true ]; then
+            if [ "${CORE_LAYOUT:-}" = "codex-v5" ]; then
+              MYBUDDY_RS_DIR="$(cd "$SOURCE_DIR/mybuddy-rs" && pwd)"
+              if [ ! -f "$CORE_CARGO_DIR/Cross.toml" ]; then
+                cat > "$CORE_CARGO_DIR/Cross.toml" <<'EOF'
+          [target.aarch64-unknown-linux-gnu]
+          pre-build = [
+            "dpkg --add-architecture $CROSS_DEB_ARCH",
+            "apt-get update && apt-get install --assume-yes --no-install-recommends pkg-config cmake libcap-dev:$CROSS_DEB_ARCH libssl-dev:$CROSS_DEB_ARCH libdbus-1-dev:$CROSS_DEB_ARCH",
+          ]
+          EOF
+              fi
+              export CROSS_CONTAINER_OPTS="--volume ${MYBUDDY_RS_DIR}:${MYBUDDY_RS_DIR}:ro --volume ${MYBUDDY_RS_DIR}:/mybuddy-rs:ro"
+            fi
             (cd "$CORE_CARGO_DIR" && cross build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
           else
             (cd "$CORE_CARGO_DIR" && cargo build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)

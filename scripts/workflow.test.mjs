@@ -290,3 +290,11 @@ test("installs Go on Windows and generates Windows zip blockmaps", () => {
   const blockmapScript = readFileSync(new URL("./prepare-blockmaps.mjs", import.meta.url), "utf8");
   assert.match(blockmapScript, /-win-\(\?:x64\|arm64\)\\\.zip\$/);
 });
+
+test("installs v5 Linux Core build deps and mounts sibling mybuddy-rs into cross Docker container", () => {
+  assert.match(mainWorkflow, /Install Core Linux build dependencies \(v5\)/);
+  assert.match(mainWorkflow, /libcap-dev libssl-dev libdbus-1-dev cmake/);
+  assert.match(platformWorkflow, /Install Core Linux build dependencies \(v5\)/);
+  assert.match(platformWorkflow, /CROSS_CONTAINER_OPTS="--volume \$\{MYBUDDY_RS_DIR\}:\$\{MYBUDDY_RS_DIR\}:ro --volume \$\{MYBUDDY_RS_DIR\}:\/mybuddy-rs:ro"/);
+  assert.match(platformWorkflow, /Cross\.toml/);
+});
