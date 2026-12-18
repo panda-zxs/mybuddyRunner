@@ -562,6 +562,18 @@ test("macos-legacy-build.yml reuses MYBUDDY_BUILD_SECRET without new OSS secrets
     }
   }
 
+  const buildCoreIndex = parsed.jobs.build.steps.findIndex((s) => s.name === "Build legacy Core binary (MACOSX_DEPLOYMENT_TARGET=11.0)");
+  const saveCoreIndex = parsed.jobs.build.steps.findIndex((s) => s.name === "Save compiled legacy Core binary");
+  const verifyCoreIndex = parsed.jobs.build.steps.findIndex((s) => s.name === "Verify legacy Core macOS dynamic libraries");
+  assert.ok(buildCoreIndex >= 0 && saveCoreIndex > buildCoreIndex && verifyCoreIndex > saveCoreIndex);
+  const buildCoreStep = parsed.jobs.build.steps[buildCoreIndex];
+  assert.equal(buildCoreStep.env.LIBGIT2_NO_PKG_CONFIG, "1");
+  assert.equal(buildCoreStep.env.LZMA_API_STATIC, "1");
+  assert.equal(buildCoreStep.env.LIBLZMA_NO_PKG_CONFIG, "1");
+  assert.equal(buildCoreStep.env.BZIP2_NO_PKG_CONFIG, "1");
+  assert.match(buildCoreStep.run || "", /bash scripts\/check-macos-dylibs\.sh core-bin\/mybuddy-core/);
+  assert.match(parsed.jobs.build.steps[verifyCoreIndex].run || "", /bash scripts\/check-macos-dylibs\.sh core-bin\/mybuddy-core/);
+
   const uploadStep = parsed.jobs.build.steps.find((s) => s.name === "Verify signed app and upload DMG via Update Server to OSS");
   assert.ok(uploadStep, "upload step must exist");
   assert.match(uploadStep.run || "", /xcrun stapler validate "\$APP_BUNDLE"/);

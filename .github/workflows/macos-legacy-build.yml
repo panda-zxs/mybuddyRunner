@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: core-bin
-          key: legacy-core-bin-v1-${{ matrix.target }}-${{ needs.prepare.outputs.core_source_sha256 }}-${{ needs.prepare.outputs.core_version }}
+          key: legacy-core-bin-v2-${{ matrix.target }}-${{ needs.prepare.outputs.core_source_sha256 }}-${{ needs.prepare.outputs.core_version }}
 
       - uses: dtolnay/rust-toolchain@stable
         if: steps.core-bin-cache.outputs.cache-hit != 'true'
@@ -165,7 +165,7 @@ jobs:
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           workspaces: core-src -> target
-          prefix-key: mybuddy-legacy-core-v1
+          prefix-key: mybuddy-legacy-core-v2
           key: ${{ matrix.target }}-macos11
           cache-on-failure: true
 
@@ -175,11 +175,16 @@ jobs:
         env:
           RUST_TARGET: ${{ matrix.rustTarget }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
+          LIBGIT2_NO_PKG_CONFIG: '1'
+          LZMA_API_STATIC: '1'
+          LIBLZMA_NO_PKG_CONFIG: '1'
+          BZIP2_NO_PKG_CONFIG: '1'
         run: |
           (cd core-src && cargo build --locked --release --target "$RUST_TARGET" -p mybuddy-core-app)
           mkdir -p core-bin
           cp "core-src/target/$RUST_TARGET/release/mybuddy-core" core-bin/mybuddy-core
           chmod 755 core-bin/mybuddy-core
+          bash scripts/check-macos-dylibs.sh core-bin/mybuddy-core
           otool -l core-bin/mybuddy-core | grep -A 3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' || true
 
       - name: Save compiled legacy Core binary
@@ -188,6 +193,10 @@ jobs:
         with:
           path: core-bin
           key: ${{ steps.core-bin-cache.outputs.cache-primary-key }}
+
+      - name: Verify legacy Core macOS dynamic libraries
+        shell: bash
+        run: bash scripts/check-macos-dylibs.sh core-bin/mybuddy-core
 
       - name: Prepare legacy Core managed resources (Node 22.23.5)
         timeout-minutes: 10

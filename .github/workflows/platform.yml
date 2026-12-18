@@ -141,7 +141,7 @@ jobs:
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           workspaces: ${{ steps.core-layout.outputs.cache_workspace }}
-          prefix-key: mybuddy-core-release-v1
+          prefix-key: mybuddy-core-release-v2
           key: ${{ matrix.target }}-${{ matrix.rustflags || 'default' }}-${{ matrix.useCross || false }}-${{ env.CROSS_GIT_REV }}
           cache-on-failure: true
           # Cross compiles inside Docker; only share host Cargo downloads/tools there.
@@ -166,6 +166,10 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags || '' }}
+          LIBGIT2_NO_PKG_CONFIG: '1'
+          LZMA_API_STATIC: '1'
+          LIBLZMA_NO_PKG_CONFIG: '1'
+          BZIP2_NO_PKG_CONFIG: '1'
         run: |
           if [ "${{ matrix.useCross || false }}" = true ]; then
             if [ "${CORE_LAYOUT:-}" = "codex-v5" ]; then
@@ -183,6 +187,9 @@ jobs:
             fi
             (cd "$CORE_CARGO_DIR" && cross build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
           else
+            if [ "${RUNNER_OS:-}" = "macOS" ]; then
+              export MACOSX_DEPLOYMENT_TARGET="13.5"
+            fi
             (cd "$CORE_CARGO_DIR" && cargo build --locked --release --target "${{ matrix.rustTarget }}" -p mybuddy-core-app)
           fi
       - name: Verify Core Linux GLIBC baseline
@@ -192,6 +199,10 @@ jobs:
           LIMIT=GLIBC_2.34
           if [ "${{ matrix.target }}" = linux-arm64 ]; then LIMIT=GLIBC_2.30; fi
           bash "$SOURCE_DIR/scripts/check-glibc-baseline.sh" "$CORE_CARGO_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}" "$LIMIT"
+      - name: Verify Core macOS dynamic libraries
+        if: runner.os == 'macOS' && steps.packaged.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/check-macos-dylibs.sh "$CORE_CARGO_DIR/target/${{ matrix.rustTarget }}/release/${{ matrix.binary }}"
       - name: Package Core on Unix
         if: runner.os != 'Windows' && steps.packaged.outputs.cache-hit != 'true'
         shell: bash
@@ -408,6 +419,10 @@ jobs:
           CORE_BINARY=$(find core-input -type f \( -name mybuddy-core -o -name mybuddy-core.exe \) | head -1)
           test -n "$CORE_BINARY"
           echo "CORE_BINARY=$(cd "$(dirname "$CORE_BINARY")" && pwd)/$(basename "$CORE_BINARY")" >> "$GITHUB_ENV"
+      - name: Verify task-bound Core macOS dynamic libraries
+        if: runner.os == 'macOS' && steps.packaged.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/check-macos-dylibs.sh "$CORE_BINARY"
       - name: Extract Core on Linux
         if: runner.os == 'Linux' && steps.packaged.outputs.cache-hit != 'true'
         shell: bash

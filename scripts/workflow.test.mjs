@@ -298,3 +298,29 @@ test("installs v5 Linux Core build deps and mounts sibling mybuddy-rs into cross
   assert.match(platformWorkflow, /CROSS_CONTAINER_OPTS="--volume \$\{MYBUDDY_RS_DIR\}:\$\{MYBUDDY_RS_DIR\}:ro --volume \$\{MYBUDDY_RS_DIR\}:\/mybuddy-rs:ro"/);
   assert.match(platformWorkflow, /Cross\.toml/);
 });
+
+test("forces static libgit2/lzma/bzip2 linkage and verifies macOS Core dylibs before packaging", () => {
+  const parsed = load(platformWorkflow);
+  const coreSteps = parsed.jobs.core.steps;
+  const buildIndex = coreSteps.findIndex((step) => step.name === "Build Core");
+  const verifyMacIndex = coreSteps.findIndex((step) => step.name === "Verify Core macOS dynamic libraries");
+  const packageUnixIndex = coreSteps.findIndex((step) => step.name === "Package Core on Unix");
+  const saveCacheIndex = coreSteps.findIndex((step) => step.name === "Save packaged Core files before upload");
+
+  assert.ok(buildIndex >= 0 && verifyMacIndex > buildIndex && verifyMacIndex < packageUnixIndex && packageUnixIndex < saveCacheIndex);
+  const buildEnv = coreSteps[buildIndex].env || {};
+  assert.equal(buildEnv.LIBGIT2_NO_PKG_CONFIG, "1");
+  assert.equal(buildEnv.LZMA_API_STATIC, "1");
+  assert.equal(buildEnv.LIBLZMA_NO_PKG_CONFIG, "1");
+  assert.equal(buildEnv.BZIP2_NO_PKG_CONFIG, "1");
+  assert.match(coreSteps[buildIndex].run, /MACOSX_DEPLOYMENT_TARGET="13\.5"/);
+  assert.match(coreSteps[verifyMacIndex].if, /runner\.os == 'macOS'/);
+  assert.match(coreSteps[verifyMacIndex].run, /bash scripts\/check-macos-dylibs\.sh/);
+
+  const desktopSteps = parsed.jobs.desktop.steps;
+  const extractMacCoreIndex = desktopSteps.findIndex((step) => step.name === "Extract Core on macOS");
+  const verifyDesktopCoreIndex = desktopSteps.findIndex((step) => step.name === "Verify task-bound Core macOS dynamic libraries");
+  const buildDesktopIndex = desktopSteps.findIndex((step) => step.name === "Build Desktop");
+  assert.ok(extractMacCoreIndex >= 0 && verifyDesktopCoreIndex > extractMacCoreIndex && verifyDesktopCoreIndex < buildDesktopIndex);
+  assert.match(desktopSteps[verifyDesktopCoreIndex].run, /bash scripts\/check-macos-dylibs\.sh "\$CORE_BINARY"/);
+});
