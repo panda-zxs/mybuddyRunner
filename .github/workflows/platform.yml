@@ -640,6 +640,11 @@ jobs:
           mkdir desktop-dist
           find "$SOURCE_DIR/out" -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.yml' -o -name '*.blockmap' \) -exec cp {} desktop-dist/ \;
           test -n "$(find desktop-dist -type f -maxdepth 1 -print -quit)"
+      - name: Smoke test Windows NSIS installer
+        if: runner.os == 'Windows' && inputs.desktop_runtime != 'tauri' && steps.packaged.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: node scripts/smoke-windows-installer.mjs "${{ matrix.arch }}" desktop-dist
       - name: Generate external blockmaps
         if: (runner.os == 'Linux' || runner.os == 'Windows') && steps.packaged.outputs.cache-hit != 'true'
         shell: bash

@@ -324,3 +324,16 @@ test("forces static libgit2/lzma/bzip2 linkage and verifies macOS Core dylibs be
   assert.ok(extractMacCoreIndex >= 0 && verifyDesktopCoreIndex > extractMacCoreIndex && verifyDesktopCoreIndex < buildDesktopIndex);
   assert.match(desktopSteps[verifyDesktopCoreIndex].run, /bash scripts\/check-macos-dylibs\.sh "\$CORE_BINARY"/);
 });
+
+test("runs a real silent install smoke test for Windows NSIS installers before uploading", () => {
+  const parsed = load(platformWorkflow);
+  const desktopSteps = parsed.jobs.desktop.steps;
+  const collectIndex = desktopSteps.findIndex((step) => step.name === "Collect Desktop artifacts");
+  const smokeIndex = desktopSteps.findIndex((step) => step.name === "Smoke test Windows NSIS installer");
+  const uploadIndex = desktopSteps.findIndex((step) => step.name === "Upload Desktop packages to Update Server");
+
+  assert.ok(collectIndex >= 0 && smokeIndex > collectIndex && smokeIndex < uploadIndex);
+  assert.match(desktopSteps[smokeIndex].if, /runner\.os == 'Windows'/);
+  assert.match(desktopSteps[smokeIndex].if, /inputs\.desktop_runtime != 'tauri'/);
+  assert.match(desktopSteps[smokeIndex].run, /node scripts\/smoke-windows-installer\.mjs "\$\{\{ matrix\.arch \}\}" desktop-dist/);
+});
