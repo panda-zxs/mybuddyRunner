@@ -81,23 +81,33 @@ function formatLogTail(logPath, limit = 25) {
   return lines.slice(-limit).join("\n") || "(installer log file is empty)";
 }
 
+export function buildNsisInstallArgs(logPath, installDir) {
+  // NSIS FileFunc.nsh GetOptions uses the first character of the option ("-") as its delimiter,
+  // so an unquoted value containing "-" (such as mybuddy-smoke-arm64-.../installer-smoke.jsonl)
+  // is truncated at the first "-". Quoting only the value and spawning with
+  // windowsVerbatimArguments preserves `--installer-log="<path>"` as well as NSIS's required
+  // unquoted trailing `/D=<dir>`.
+  return ["/S", `--installer-log="${logPath}"`, `/D=${installDir}`];
+}
+
 export function smokeTestWindowsInstaller(arch, artifactDirectory, options = {}) {
   const spawn = options.spawn || spawnSync;
-  const baseTempDir = options.tempRoot || tmpdir();
+  const baseTempDir = resolve(options.tempRoot || tmpdir());
   const timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
   const installerPath = findWindowsInstaller(artifactDirectory, arch);
 
-  // Keep the install path space-free because NSIS parses `/D=<dir>` as the final unquoted token.
   const smokeRoot = mkdtempSync(join(baseTempDir, `mybuddy-smoke-${arch}-`));
   const installDir = join(smokeRoot, "install");
   const logPath = join(smokeRoot, "installer-smoke.jsonl");
 
   try {
-    const installArgs = ["/S", `--installer-log=${logPath}`, `/D=${installDir}`];
+    const installArgs = buildNsisInstallArgs(logPath, installDir);
     const run = spawn(installerPath, installArgs, {
+      argv0: `"${installerPath}"`,
       encoding: "utf8",
       timeout: timeoutMs,
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
     if (run.error) {
       throw new Error(`Failed to execute Windows ${arch} installer ${installerPath}: ${run.error.message}`);
@@ -162,9 +172,11 @@ export function smokeTestWindowsInstaller(arch, artifactDirectory, options = {})
     if (existsSync(uninstaller)) {
       try {
         spawn(uninstaller, ["/S", `_?=${installDir}`], {
+          argv0: `"${uninstaller}"`,
           encoding: "utf8",
           timeout: 120_000,
           windowsHide: true,
+          windowsVerbatimArguments: true,
         });
       } catch {
         // Best-effort registry/shortcut cleanup on ephemeral CI runner.
