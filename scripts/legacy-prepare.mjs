@@ -10,7 +10,7 @@ const COMMITS_RE = /^(?:[a-f0-9]{7,64}:[a-f0-9]{7,64})?$/;
 const LEGACY_MAC_TARGETS = {
   arm64: {
     target: "darwin-arm64",
-    os: "macos-15",
+    os: "macos-26",
     rustTarget: "aarch64-apple-darwin",
     arch: "arm64",
     desktopCommand: "node scripts/build-with-builder.js arm64 --mac --arm64",
