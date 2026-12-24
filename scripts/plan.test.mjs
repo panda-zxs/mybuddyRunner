@@ -70,7 +70,7 @@ test('platform pipelines isolate Core and Desktop cache decisions per target and
   assert.equal(matrices({ mode: 'core', targets: ['windows-x64'] }).platforms.include[0].desktop_needed, false);
   const macOSRunners = matrices({ mode: 'bundle', targets: ['darwin-arm64', 'darwin-x64'] }).platforms.include.map(({ target, coreOS, desktopOS }) => ({ target, coreOS, desktopOS }));
   assert.deepEqual(macOSRunners, [
-    { target: 'darwin-arm64', coreOS: 'macos-26', desktopOS: 'macos-26' },
+    { target: 'darwin-arm64', coreOS: 'macos-latest', desktopOS: 'macos-latest' },
     { target: 'darwin-x64', coreOS: 'macos-15-intel', desktopOS: 'macos-15-intel' },
   ]);
 });

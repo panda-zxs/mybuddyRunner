@@ -361,7 +361,7 @@ test("legacy-prepare validates inputs and constructs macOS-only arm64/x64 matrix
   assert.deepEqual(
     both.matrix.include.map((t) => [t.target, t.os, t.arch]),
     [
-      ["darwin-arm64", "macos-26", "arm64"],
+      ["darwin-arm64", "macos-latest", "arm64"],
       ["darwin-x64", "macos-15-intel", "x64"],
     ],
   );
