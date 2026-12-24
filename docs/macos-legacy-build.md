@@ -3,7 +3,7 @@
 本流程用于为 **macOS 11 / 12 / 13.0–13.4**（`arm64` 与 `x64`）单独打包带正式 Apple Developer ID 签名与 Apple 公证（Notarization）的 DMG 安装包，完全复用现有 `mybuddyUpdateServer` 与 `mybuddyRunner` 的 `MYBUDDY_BUILD_SECRET` 及私有 OSS，**零新增 GitHub Secret，零改动 `master` 主流程**：
 
 - 不改动 [build.yml](../.github/workflows/build.yml) / [platform.yml](../.github/workflows/platform.yml) / 发布数据库表 / 官网或自动更新通道；
-- GitHub Actions 侧完全复用已有的 `MYBUDDY_UPDATE_SERVER_URL`、`MYBUDDY_BUILD_SECRET` 及 Apple 签名/公证凭据，**无需新增任何 Secret**；
+- GitHub Actions 侧完全复用仅有的 `MYBUDDY_UPDATE_SERVER_URL` 与 `MYBUDDY_BUILD_SECRET`，桌面更新公钥、WPS 密钥及 Apple 签名/公证凭据全部由 `mybuddyUpdateServer` 数据库按本次活跃 `run_nonce` 动态下发，**无需在 GitHub 额外配置任何 Secret**；
 - 源码由本机 `git archive` 打包，经 Update Server 预签名直传至私有 OSS 临时前缀 `mybuddy-legacy-sources/<run_nonce>/`，CI 校验 SHA-256 后拉取编译，并在 `finalize` 阶段 `if: always()` 自动删除；
 - 成品 DMG 经 Update Server 预签名分片直传至私有 OSS 独立前缀 `mybuddy-legacy/macos/<version>/`，通过 Update Server 暴露永久免登录下载入口（实时 307 跳转到带最新 V4 签名的私有 OSS URL，任意时间均可下载）：
   - `https://mybuddy.mingya.com.cn/releases/api/v1/legacy-downloads/macos/arm64/<version>`

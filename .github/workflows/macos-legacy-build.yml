@@ -286,66 +286,24 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/prefetch-electron.mjs src darwin "$TARGET_ARCH"
 
-      - name: Setup macOS code signing
+      - name: Load Desktop & macOS signing configuration from Update Server
         timeout-minutes: 5
-        shell: bash
         env:
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
-          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'temp-keychain-password' }}
-        run: |
-          if [ -n "$BUILD_CERTIFICATE_BASE64" ]; then
-            umask 077
-            KEYCHAIN_PATH="$RUNNER_TEMP/mybuddy-signing.keychain-db"
-            trap 'rm -f "$RUNNER_TEMP/certificate.p12"' EXIT
-            printf '%s' "$BUILD_CERTIFICATE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/certificate.p12" \
-              || { echo "::error::BUILD_CERTIFICATE_BASE64 is not valid base64"; exit 1; }
-            [ "$(head -c 2 "$RUNNER_TEMP/certificate.p12" | xxd -p)" = "3082" ] \
-              || { echo "::error::Decoded certificate is not a valid PKCS#12(DER) file"; exit 1; }
-            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security show-keychain-info "$KEYCHAIN_PATH"
-            security default-keychain -s "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-            security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-            rm -f "$RUNNER_TEMP/certificate.p12"
-            echo "CSC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-            echo "MYBUDDY_MAC_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
-            echo "Certificate imported; release signing enabled"
-          else
-            echo "::error::BUILD_CERTIFICATE_BASE64 secret is missing in MYBUDDY environment"
-            exit 1
-          fi
-
-      - name: Prepare notary API key
-        shell: bash
-        env:
-          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
-        run: |
-          if [ -n "$NOTARY_API_KEY_P8_BASE64" ]; then
-            printf '%s' "$NOTARY_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/notary-key.p8" \
-              || { echo "::error::NOTARY_API_KEY_P8_BASE64 is not valid base64"; exit 1; }
-            head -1 "$RUNNER_TEMP/notary-key.p8" | grep -q "BEGIN PRIVATE KEY" \
-              || { echo "::error::Decoded notary key is not a .p8 PEM file"; exit 1; }
-            chmod 600 "$RUNNER_TEMP/notary-key.p8"
-            echo "NOTARY_API_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
-            echo "Notary API key prepared"
-          fi
+          RUN_NONCE: ${{ needs.prepare.outputs.run_nonce }}
+          MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+        run: node scripts/prepare-build-config.mjs legacy "$RUN_NONCE" --phase all --require-signing
 
       - name: Verify macOS signing before Desktop build
         timeout-minutes: 3
         shell: bash
-        env:
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'temp-keychain-password' }}
-          SIGNING_IDENTITY: ${{ secrets.IDENTITY }}
         run: |
+          KEYCHAIN_PASSWORD="$(cat "$RUNNER_TEMP/mybuddy-signing-keychain.pass")"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$CSC_KEYCHAIN"
-          test -n "$SIGNING_IDENTITY" || { echo "::error::IDENTITY is required for release signing"; exit 1; }
+          test -n "${IDENTITY:-}" || { echo "::error::IDENTITY is required for release signing"; exit 1; }
           SIGNING_PROBE="$RUNNER_TEMP/mybuddy-signing-probe"
           trap 'rm -f "$SIGNING_PROBE"' EXIT
           cp /usr/bin/true "$SIGNING_PROBE"
-          codesign --force --sign "$SIGNING_IDENTITY" --keychain "$CSC_KEYCHAIN" --timestamp --options runtime "$SIGNING_PROBE"
+          codesign --force --sign "$IDENTITY" --keychain "$CSC_KEYCHAIN" --timestamp --options runtime "$SIGNING_PROBE"
           codesign --verify --strict "$SIGNING_PROBE"
           echo "Signing preflight passed"
 
@@ -355,10 +313,7 @@ jobs:
         env:
           DESKTOP_CMD: ${{ matrix.desktopCommand }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
-          WPS365_APP_SECRET: ${{ secrets.WPS365_APP_SECRET }}
           MYBUDDY_FEEDBACK_BASE_URL: ${{ secrets.MYBUDDY_UPDATE_SERVER_URL != '' && format('{0}/releases/stable', secrets.MYBUDDY_UPDATE_SERVER_URL) || '' }}
-          MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS: ${{ secrets.MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS }}
-          MYBUDDY_PILOT_OSS_HOST: ${{ vars.MYBUDDY_PILOT_OSS_HOST }}
           MYBUDDY_BACKEND_LOCAL_BUNDLE_DIR: ${{ github.workspace }}/core-bundle
           MYBUDDY_BACKEND_ARCH: ${{ matrix.arch }}
           MYBUDDY_BACKEND_VERSION: ${{ needs.prepare.outputs.core_version }}
@@ -370,13 +325,6 @@ jobs:
           ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
           npm_config_electron_builder_binaries_mirror: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
           npm_config_disturl: https://registry.npmmirror.com/-/binary/node
-          IDENTITY: ${{ secrets.IDENTITY }}
-          CSC_NAME: ${{ secrets.IDENTITY }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.TEAM_ID }}
           CI: 'true'
         run: |
           cd src
@@ -452,7 +400,7 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8"
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/mybuddy-signing-keychain.pass"
           if [ -f "$RUNNER_TEMP/mybuddy-signing.keychain-db" ]; then
             security delete-keychain "$RUNNER_TEMP/mybuddy-signing.keychain-db"
           fi

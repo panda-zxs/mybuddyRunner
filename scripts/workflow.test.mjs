@@ -7,6 +7,7 @@ import { matrices } from "./plan.mjs";
 
 const mainWorkflow = readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8");
 const platformWorkflow = readFileSync(new URL("../.github/workflows/platform.yml", import.meta.url), "utf8");
+const legacyWorkflow = readFileSync(new URL("../.github/workflows/macos-legacy-build.yml", import.meta.url), "utf8");
 const workflow = mainWorkflow + "\n" + platformWorkflow;
 
 test("each platform checks task state even when only a failed job is rerun", () => {
@@ -85,14 +86,36 @@ test("does not accept a dispatch-provided server URL", () => {
   assert.match(mainWorkflow, /platforms:\n[\s\S]*?uses: \.\/\.github\/workflows\/platform\.yml\n    secrets: inherit\n    with:/);
 });
 
-test("uses the MYBUDDY environment and injects public update trust only into desktop packaging", () => {
+test("uses the MYBUDDY environment, requires only URL and build secret in GitHub, and fetches desktop/signing config from Update Server", () => {
   assert.equal((workflow.match(/environment: MYBUDDY/g) || []).length, 5);
   assert.match(workflow, /outputs:\n[\s\S]*?mode:[\s\S]*?channel: \$\{\{ steps\.plan\.outputs\.channel \}\}/);
+
+  const allWorkflows = workflow + "\n" + legacyWorkflow;
+  const referencedSecrets = new Set([...allWorkflows.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map((m) => m[1]));
+  assert.deepEqual([...referencedSecrets].sort(), ["MYBUDDY_BUILD_SECRET", "MYBUDDY_UPDATE_SERVER_URL"]);
+  assert.doesNotMatch(allWorkflows, /\bvars\.[A-Za-z0-9_]+/);
+
+  const parsed = load(platformWorkflow);
+  const desktopSteps = parsed.jobs.desktop.steps;
+  const loadConfig = desktopSteps.findIndex((step) => step.name === "Load Desktop build configuration from Update Server");
+  const fingerprint = desktopSteps.findIndex((step) => step.name === "Fingerprint Desktop update configuration");
+  const restoreDesktop = desktopSteps.findIndex((step) => step.name === "Restore packaged Desktop files");
+  const setupSigning = desktopSteps.findIndex((step) => step.name === "Setup macOS code signing and notary key from Update Server (macOS only)");
+  const buildDesktop = desktopSteps.findIndex((step) => step.name === "Build Desktop");
+
+  assert.ok(loadConfig >= 0 && loadConfig < fingerprint && fingerprint < restoreDesktop);
+  assert.equal(desktopSteps[loadConfig].run, 'node scripts/prepare-build-config.mjs task "${{ matrix.target }}" --phase desktop');
+  assert.equal(desktopSteps[loadConfig].env.MYBUDDY_BUILD_SECRET, "${{ secrets.MYBUDDY_BUILD_SECRET }}");
+
+  assert.ok(setupSigning > restoreDesktop && setupSigning < buildDesktop);
+  assert.match(desktopSteps[setupSigning].if, /runner\.os == 'macOS'/);
+  assert.equal(desktopSteps[setupSigning].run, 'node scripts/prepare-build-config.mjs task "${{ matrix.target }}" --phase macos-signing');
+  assert.equal(desktopSteps[setupSigning].env.MYBUDDY_BUILD_SECRET, "${{ secrets.MYBUDDY_BUILD_SECRET }}");
+
   const desktopBuild = workflow.slice(workflow.indexOf("      - name: Build Desktop"), workflow.indexOf("      - name: Collect Desktop artifacts"));
   assert.match(desktopBuild, /MYBUDDY_FEEDBACK_BASE_URL: \$\{\{ matrix\.platform != 'linux' && format\('\{0\}\/releases\/\{1\}', secrets\.MYBUDDY_UPDATE_SERVER_URL, inputs\.channel\) \|\| '' \}\}/);
-  assert.match(desktopBuild, /MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS: \$\{\{ secrets\.MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS \}\}/);
-  assert.match(desktopBuild, /MYBUDDY_PILOT_OSS_HOST: \$\{\{ vars\.MYBUDDY_PILOT_OSS_HOST \}\}/);
-  assert.equal((workflow.match(/secrets\.MYBUDDY_PILOT_UPDATE_PUBLIC_KEYS/g) || []).length, 2);
+  assert.doesNotMatch(desktopBuild, /MYBUDDY_BUILD_SECRET/);
+  assert.match(legacyWorkflow, /node scripts\/prepare-build-config\.mjs legacy "\$RUN_NONCE" --phase all --require-signing/);
 });
 
 test("extracts GitLab ZIP sources with platform-native tools into stable paths", () => {
