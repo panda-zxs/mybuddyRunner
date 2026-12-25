@@ -395,6 +395,7 @@ export function completeTask({
   secret,
   succeeded,
   coreVerified = false,
+  runnerRetryable = false,
   reason = "",
   attempt = "",
   timeoutMs = COMPLETION_TIMEOUT_MS,
@@ -425,7 +426,8 @@ export function completeTask({
     !/^bt_[a-f0-9]{24}$/.test(taskId) ||
     !secret ||
     typeof succeeded !== "boolean" ||
-    typeof coreVerified !== "boolean"
+    typeof coreVerified !== "boolean" ||
+    typeof runnerRetryable !== "boolean"
   ) {
     throw new Error("invalid completion configuration");
   }
@@ -438,6 +440,7 @@ export function completeTask({
     "Content-Length": Buffer.byteLength(body),
     "X-MyBuddy-Complete-Async": "1",
     ...(coreVerified ? { "X-MyBuddy-Core-Verified": "true" } : {}),
+    ...(!succeeded && runnerRetryable ? { "X-MyBuddy-Runner-Retryable": "true" } : {}),
     ...(attempt ? { "X-MyBuddy-Task-Attempt": String(attempt) } : {}),
   };
   return runCompleteTask({
@@ -472,6 +475,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     succeeded: process.argv[2] === "true",
     reason: process.argv[3] || "GitHub Actions build failed",
     coreVerified: process.argv[4] === "true",
+    runnerRetryable: process.env.RUNNER_RETRYABLE === "true",
     attempt: process.env.TASK_ATTEMPT || "",
   });
   console.log("Update Server confirmed task completion");

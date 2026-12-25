@@ -360,3 +360,26 @@ test("runs a real silent install smoke test for Windows NSIS installers before u
   assert.match(desktopSteps[smokeIndex].if, /inputs\.desktop_runtime != 'tauri'/);
   assert.match(desktopSteps[smokeIndex].run, /node scripts\/smoke-windows-installer\.mjs "\$\{\{ matrix\.arch \}\}" desktop-dist/);
 });
+
+test("classifies hosted runner acquisition drops in complete without leaking secrets and guards standalone workflow auto-retry", () => {
+  const parsedMain = load(mainWorkflow);
+  const completeJob = parsedMain.jobs.complete;
+  assert.deepEqual(completeJob.permissions, { contents: "read", actions: "read", checks: "read" });
+  const classifyIndex = completeJob.steps.findIndex((step) => step.name === "Classify runner acquisition failure");
+  const reportIndex = completeJob.steps.findIndex((step) => step.name === "Report task result");
+  assert.ok(classifyIndex >= 0 && classifyIndex < reportIndex);
+  assert.equal(completeJob.steps[classifyIndex].run, "node scripts/classify-runner-failure.mjs --exclude-job complete");
+  assert.equal(completeJob.steps[classifyIndex].env.GITHUB_TOKEN, "${{ github.token }}");
+  assert.equal(completeJob.steps[classifyIndex].env.MYBUDDY_BUILD_SECRET, undefined);
+  assert.equal(completeJob.steps[reportIndex].env.RUNNER_RETRYABLE, "${{ steps.classify.outputs.retryable }}");
+  assert.equal(completeJob.steps[reportIndex].env.RUNNER_FAILURE_REASON, "${{ steps.classify.outputs.reason }}");
+  assert.equal(completeJob.steps[reportIndex].env.GITHUB_TOKEN, undefined);
+
+  const autoRetryWorkflow = readFileSync(new URL("../.github/workflows/auto-retry-runner-drop.yml", import.meta.url), "utf8");
+  const parsedAutoRetry = load(autoRetryWorkflow);
+  assert.deepEqual(parsedAutoRetry.on.workflow_run.workflows, ["Verify native build downloads"]);
+  assert.deepEqual(parsedAutoRetry.on.workflow_run.types, ["completed"]);
+  assert.deepEqual(parsedAutoRetry.permissions, { contents: "read", actions: "write", checks: "read" });
+  assert.equal(parsedAutoRetry.jobs.retry.if, "github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3");
+  assert.doesNotMatch(autoRetryWorkflow, /MYBUDDY_BUILD_SECRET|MYBUDDY_UPDATE_SERVER_URL/);
+});

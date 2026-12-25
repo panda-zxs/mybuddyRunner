@@ -173,6 +173,10 @@ jobs:
   complete:
     environment: MYBUDDY
     needs: [prepare, verify-core, platforms]
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     env:
       UPDATE_SERVER_URL: ${{ secrets.MYBUDDY_UPDATE_SERVER_URL }}
     if: always()
@@ -183,6 +187,17 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v6
         with: { node-version: 24 }
+      - id: classify
+        name: Classify runner acquisition failure
+        if: always() && (needs.platforms.result == 'cancelled' || needs.platforms.result == 'failure' || needs.verify-core.result == 'cancelled' || needs.verify-core.result == 'failure')
+        timeout-minutes: 2
+        run: node scripts/classify-runner-failure.mjs --exclude-job complete
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
       - name: Report task result
         shell: bash
         run: |
@@ -199,7 +214,9 @@ jobs:
           if [ "$MODE" = bundle ] && { [ "$CORE" = success ] || [ "$CORE_NEEDED" = false ]; } && { [ "$DESKTOP" = success ] || [ "$DESKTOP_NEEDED" = false ]; }; then SUCCESS=true; fi
           if [ "$CORE_NEEDED" = true ] && [ "$VERIFY" != success ]; then SUCCESS=false; fi
           if { [ "$MODE" = core ] || [ "$MODE" = bundle ]; } && { [ "$VERIFY" = success ] || [ "$CORE_NEEDED" = false ]; }; then CORE_VERIFIED=true; fi
-          node scripts/complete.mjs "$SUCCESS" "verify=$VERIFY core=$CORE desktop=$DESKTOP" "$CORE_VERIFIED"
+          node scripts/complete.mjs "$SUCCESS" "${RUNNER_FAILURE_REASON:-verify=$VERIFY core=$CORE desktop=$DESKTOP}" "$CORE_VERIFIED"
         env:
           MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
           TASK_ATTEMPT: ${{ needs.prepare.outputs.task_attempt }}
+          RUNNER_RETRYABLE: ${{ steps.classify.outputs.retryable }}
+          RUNNER_FAILURE_REASON: ${{ steps.classify.outputs.reason }}

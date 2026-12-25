@@ -60,6 +60,15 @@ Core 和 Desktop 的 `darwin-x64` 均使用 `macos-15-intel` 原生 Intel Runner
 字节码编译和签名使用对应架构；已完成的 Core 仍按原规则复用。
 Runner 标签与架构对应关系见 [GitHub 官方说明](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
 
+当 GitHub macOS ARM64 等托管 Runner 资源紧张导致 job 排队超时被系统取消
+（`The job was not acquired by Runner of type hosted`、`runner_name` 为空且无已执行步骤，
+且不存在人工取消或真实构建失败）时：
+- `build.yml` 的 `complete` job 会通过 `scripts/classify-runner-failure.mjs` 识别并向 Update Server
+  附带 `X-MyBuddy-Runner-Retryable: true` 请求头；Update Server 会在落盘失败并保留已完成目标后，
+  经退避等待自动执行 `Retry + Dispatch`（仅补跑未完成平台，上限 3 次）；人工取消绝不触发自动重试。
+- `native-downloads.yml` 等独立验证 workflow 由 `auto-retry-runner-drop.yml` 监听 `workflow_run`，
+  在同样严格校验通过后退避调用 `rerun-failed-jobs`（最多自动重试 2 次）。
+
 macOS 使用当前 job 的临时钥匙串，解锁有效期设为 6 小时，并通过
 `CSC_KEYCHAIN` 明确传给 electron-builder；Build Desktop 前再次解锁。
 随后用同一证书签名临时探针并请求 Apple 时间戳，3 分钟内确认私钥访问和

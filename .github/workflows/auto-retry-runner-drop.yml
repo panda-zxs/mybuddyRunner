@@ -1,0 +1,39 @@
+name: Auto-retry runner acquisition drops
+
+on:
+  workflow_run:
+    workflows:
+      - Verify native build downloads
+    types:
+      - completed
+
+permissions:
+  contents: read
+  actions: write
+  checks: read
+
+concurrency:
+  group: auto-retry-runner-drop-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Classify and rerun failed jobs on hosted runner acquisition timeout
+        run: node scripts/classify-runner-failure.mjs --rerun-if-retryable
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_RUN_ID: ${{ github.event.workflow_run.id }}
+          TARGET_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BACKOFF_SECONDS: '120'

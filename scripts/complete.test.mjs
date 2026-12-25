@@ -78,8 +78,33 @@ test("waits for delayed release registration and sends the exact authenticated r
     log: () => {},
   });
   assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Core-Verified"], "true");
+  assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], undefined);
   assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Task-Attempt"], "3");
   assert.deepEqual(JSON.parse(failedWithVerifiedCore.calls[0].body), { succeeded: false, reason: "desktop failed" });
+
+  const retryableRunnerDrop = responder(200);
+  await completeTask({
+    ...config,
+    succeeded: false,
+    coreVerified: true,
+    runnerRetryable: true,
+    reason: "runner_unavailable: macos-26",
+    attempt: "1",
+    request: retryableRunnerDrop.request,
+    log: () => {},
+  });
+  assert.equal(retryableRunnerDrop.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], "true");
+  assert.deepEqual(JSON.parse(retryableRunnerDrop.calls[0].body), { succeeded: false, reason: "runner_unavailable: macos-26" });
+
+  const succeededIgnoresRetryable = responder(200);
+  await completeTask({
+    ...config,
+    succeeded: true,
+    runnerRetryable: true,
+    request: succeededIgnoresRetryable.request,
+    log: () => {},
+  });
+  assert.equal(succeededIgnoresRetryable.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], undefined);
 });
 
 test("polls 202 Accepted asynchronously using bounded Retry-After until 200 OK", async () => {
