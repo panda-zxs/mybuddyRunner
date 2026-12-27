@@ -19,13 +19,14 @@ process.on("exit", () => writeFileSync(process.env.CALLS, JSON.stringify(calls))
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(input);
   const method = options.method || "GET";
-  calls.push({ method, path: url.pathname, ...(method === "POST" ? { body: options.body } : {}) });
+  calls.push({ method, path: url.pathname, attempt: options.headers["X-MyBuddy-Task-Attempt"], ...(method === "POST" ? { body: options.body } : {}) });
   if (url.origin === "https://updates.example") {
     if (options.headers.Authorization !== "Bearer fixture-secret" || options.redirect !== "error") {
       return new Response(null, { status: 403 });
     }
     if (url.pathname.endsWith("/plan")) {
       const headers = process.env.SCENARIO === "legacy" ? {} : { "X-MyBuddy-Task-Status": process.env.SCENARIO === "failed" ? "failed" : "running" };
+      if (process.env.TASK_ATTEMPT) headers["X-MyBuddy-Task-Attempt"] = process.env.SCENARIO === "stale" ? "3" : process.env.TASK_ATTEMPT;
       return Response.json({ taskId: process.env.TASK_ID }, { headers });
     }
     if (method === "GET") {
@@ -39,6 +40,8 @@ globalThis.fetch = async (input, options = {}) => {
       return new Response(null, { status: 404 });
     }
     if (url.pathname.endsWith("/staged-upload-multipart")) {
+      if (process.env.SCENARIO === "direct") return new Response(null, { status: 404 });
+      if (process.env.SCENARIO === "interrupted" && url.pathname.includes(".zip.blockmap/")) return new Response(null, { status: 403 });
       if (["failed", "registered", "conflict"].includes(process.env.SCENARIO)) {
         return new Response("conflict\nfixture-secret signed-url?secret=fixture", { status: 409 });
       }
@@ -53,10 +56,15 @@ globalThis.fetch = async (input, options = {}) => {
       if (process.env.SCENARIO === "verify-failed") return new Response("fixture-secret signed-url?secret=fixture", { status: 503, headers: { "X-MyBuddy-Error-Code": "staged_object_verify_failed", "X-Request-Id": "fixture-request-123" } });
       return Response.json({});
     }
+    if (process.env.SCENARIO === "direct" && url.pathname.endsWith("/staged-upload")) return new Response(null, { status: 404 });
+    if (process.env.SCENARIO === "direct" && method === "PUT") {
+      for await (const chunk of options.body) {}
+      return new Response(null, { status: 200 });
+    }
     return new Response(null, { status: 409 });
   }
   if (url.href === "https://objects.example/part" && method === "PUT") {
-    if (options.headers.Authorization || options.headers["x-oss-acl"] !== "private") return new Response(null, { status: 403 });
+    if (options.headers.Authorization || options.headers["X-MyBuddy-Task-Attempt"] || options.headers["x-oss-acl"] !== "private") return new Response(null, { status: 403 });
     let content = "";
     for await (const chunk of options.body) content += chunk;
     return new Response(null, { status: content === "fixture installer" ? 200 : 400, headers: { ETag: '"fixture-etag"' } });
@@ -65,18 +73,18 @@ globalThis.fetch = async (input, options = {}) => {
 };
 `;
 
-function runUpload(scenario) {
+function runUpload(scenario, { component = "desktop", target = "windows-x64", suffixes = [".exe"], attempt = "" } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "runner-upload-"));
   try {
-    const artifact = join(directory, "MyBuddy-1.1.100-build.1-win-x64.exe");
+    const artifacts = suffixes.map(suffix => join(directory, `MyBuddy-1.1.100-build.1-${target}${suffix}`));
     const setup = join(directory, "fetch.mjs");
     const calls = join(directory, "calls.json");
     const content = "fixture installer";
-    writeFileSync(artifact, content);
+    for (const artifact of artifacts) writeFileSync(artifact, content);
     writeFileSync(setup, preload);
-    const result = spawnSync(process.execPath, ["--import", setup, new URL("./upload.mjs", import.meta.url).pathname, "desktop", "windows-x64", artifact], {
+    const result = spawnSync(process.execPath, ["--import", setup, new URL("./upload.mjs", import.meta.url).pathname, component, target, ...artifacts], {
       encoding: "utf8", timeout: 5000,
-      env: { ...process.env, UPDATE_SERVER_URL: "https://updates.example", TASK_ID: "bt_0102030405060708090a0b0c", MYBUDDY_BUILD_SECRET: "fixture-secret", SCENARIO: scenario, CALLS: calls, SIZE: String(content.length), SHA256: createHash("sha256").update(content).digest("hex") },
+      env: { ...process.env, UPDATE_SERVER_URL: "https://updates.example", TASK_ID: "bt_0102030405060708090a0b0c", TASK_ATTEMPT: attempt, MYBUDDY_BUILD_SECRET: "fixture-secret", SCENARIO: scenario, CALLS: calls, SIZE: String(content.length), SHA256: createHash("sha256").update(content).digest("hex") },
     });
     assert.ifError(result.error);
     return { ...result, calls: JSON.parse(readFileSync(calls, "utf8")) };
@@ -106,6 +114,40 @@ test("missing installers still complete the authenticated multipart upload", () 
     assert.deepEqual(result.calls.map(call => call.method), ["GET", "GET", "POST", "PUT", "POST"]);
     assert.match(result.stdout, /Uploaded .*oss-staged/);
   }
+});
+
+test("registers the primary installer blockmap last and binds every CI request to the selected attempt", () => {
+  for (const [target, primary, sidecars] of [
+    ["windows-x64", ".exe", [".zip", ".yml", ".zip.blockmap"]],
+    ["darwin-arm64", ".zip", [".dmg", ".yml", ".dmg.blockmap"]],
+    ["linux-x64", ".AppImage", [".deb", ".rpm", ".yml"]],
+  ]) {
+    const blockmap = primary + ".blockmap";
+    const result = runUpload("missing", { target, suffixes: [blockmap, primary, ...sidecars], attempt: "2" });
+    assert.equal(result.status, 0, result.stderr);
+    const registered = result.calls.filter(call => call.path.endsWith("/staged-multipart"));
+    assert.deepEqual(registered.map(call => call.path.split(target).at(-1).split("/")[0]), [...sidecars, primary, blockmap]);
+    assert.ok(result.calls.every(call => call.attempt === (call.path === "/part" ? undefined : "2")));
+  }
+});
+
+test("an interrupted Windows auxiliary upload cannot mark the target complete", () => {
+  const result = runUpload("interrupted", { suffixes: [".exe", ".exe.blockmap", ".zip", ".zip.blockmap"] });
+  assert.equal(result.status, 1);
+  assert.ok(result.calls.some(call => call.path.endsWith(".zip/staged-multipart")));
+  assert.ok(result.calls.every(call => !call.path.includes(".exe.blockmap")));
+});
+
+test("the fallback Core upload carries the attempt and stale jobs stop before artifact transfer", () => {
+  const options = { component: "core", suffixes: [".zip"], attempt: "2" };
+  const direct = runUpload("direct", options);
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(direct.calls.at(-1).method, "PUT");
+  assert.ok(direct.calls.every(call => call.attempt === "2"));
+  const stale = runUpload("stale", options);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /task attempt changed/);
+  assert.equal(stale.calls.length, 1);
 });
 
 test("different bytes, invalid metadata and authorization failures never permit overwriting", () => {

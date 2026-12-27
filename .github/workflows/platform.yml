@@ -5,6 +5,9 @@ on:
       task_id:
         type: string
         required: true
+      task_attempt:
+        type: string
+        required: true
       platform_matrix:
         type: string
         required: true
@@ -36,6 +39,7 @@ permissions:
   contents: read
 env:
   TASK_ID: ${{ inputs.task_id }}
+  TASK_ATTEMPT: ${{ inputs.task_attempt }}
   CROSS_GIT_REV: 29d00c7803f221f1b3f35e561b03792368fb8339
 jobs:
 
@@ -615,7 +619,14 @@ jobs:
         continue-on-error: true
         run: node scripts/reuse-artifacts.mjs "${{ matrix.target }}" desktop-dist
         env:
+          APPLICATION_VERSION: ${{ inputs.application_version }}
           MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
+      - name: Rebuild missing blockmaps for restored Desktop packages
+        if: steps.reuse-desktop.outcome == 'success' && steps.reuse-desktop.outputs.rebuild_blockmaps != ''
+        shell: bash
+        run: node scripts/prepare-blockmaps.mjs "$SOURCE_DIR" desktop-dist
+        env:
+          REBUILD_BLOCKMAPS: ${{ steps.reuse-desktop.outputs.rebuild_blockmaps }}
       - name: Upload Desktop packages to Update Server
         id: upload-desktop
         if: steps.reuse-desktop.outcome == 'success'
@@ -626,7 +637,7 @@ jobs:
       # Only save multi-hundred-MB installers into the 10GB Actions cache when
       # transfer fails, preventing routine green builds from evicting Rust caches.
       - name: Save packaged Desktop files on upload failure
-        if: steps.packaged.outputs.cache-hit != 'true' && (steps.reuse-desktop.outcome == 'failure' || steps.upload-desktop.outcome == 'failure')
+        if: steps.packaged.outputs.cache-hit != 'true' && steps.upload-desktop.outcome == 'failure'
         uses: actions/cache/save@v4
         with:
           path: desktop-dist

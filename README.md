@@ -34,7 +34,20 @@ GitHub 仓库侧仅需配置 **2 个密钥**（配置在 Repository secrets 或 
 
 ## 构建执行与缓存
 
-主工作流负责冻结计划、Core 验证和最终回传。每个目标调用 `platform.yml`，内部按该平台的 Core → Desktop 顺序执行；平台之间互不等待，仍由最终任务汇总判断全平台结果。已缓存 Core、已完成 Desktop 及单独构建模式都按平台决定是否跳过。
+主工作流负责冻结计划、Core 验证和最终回传。每个目标调用 `platform.yml`，内部按该平台的 Core → Desktop 顺序执行。平台之间互不等待。一个平台失败时，其他平台继续构建并上传，Update Server 可先归档已完成且通过验证的目标。
+
+### 失败平台单独重试
+
+首次构建后，Update Server 对同一任务**最多自动补跑 3 次**。每次保留源码、版本和构建号，只派发尚未完成的工作。例如 4 个目标中只有 macOS ARM64 失败，下一轮矩阵只包含 macOS ARM64。如果这个平台的 Core 已上传，只补做 Desktop。
+
+- `coreCachedTargets` 表示已验证的 Core。`coreStagedTargets` 表示同一任务已上传、仍需验证的 Core。两者互斥，都跳过对应平台的编译。Desktop 通过原有任务依赖接口读取已上传的 Core。
+- `desktopCachedTargets` 中的目标跳过桌面打包。两项工作都完成的平台不进入矩阵。如果只剩全局 `verify-core`，就单独运行验证。验证失败时暂存的包继续保留，不能作为已验证的 Core 使用。
+- `prepare` 成功后，平台或验证失败时，`complete` 回调携带 `X-MyBuddy-Platform-Retry: true`。托管 Runner 未接单或任务超时被标为取消时，需要 GitHub 的明确记录。人工取消、原因不明的取消和准备计划失败均不申请重试。仅由 Update Server 调度补跑，Runner 不额外发起整批重跑。
+- 每轮沿用 Update Server 返回的 `X-MyBuddy-Task-Attempt`。旧轮次不能向新轮次上传或回传结果。桌面包先传辅助文件，再传主安装包，最后登记对应的 `.exe.blockmap`、`.zip.blockmap` 或 `.AppImage.blockmap`。Windows 的 ZIP 及其 blockmap 在 EXE 之前上传。断传后优先复用已登记的文件，缺少的 blockmap 根据实际恢复的包重新生成。
+
+升级时先部署支持该协议的 Update Server，再更新 Runner 的工作流分支。旧任务计划可省略 `coreStagedTargets`。
+
+### 构建缓存
 
 Desktop 的最终安装包版本由已冻结任务计划写入：UI 版本来自 GitLab Desktop tag，构建号由 Update Server 分配。源码根 `package.json` 的版本可能尚未随 tag 更新，Runner 在安装依赖后将其改为任务中的 `applicationVersion`；源码 commit 仍必须与任务计划一致。
 
@@ -63,9 +76,7 @@ Runner 标签与架构对应关系见 [GitHub 官方说明](https://docs.github.
 当 GitHub macOS ARM64 等托管 Runner 资源紧张导致 job 排队超时被系统取消
 （`The job was not acquired by Runner of type hosted`、`runner_name` 为空且无已执行步骤，
 且不存在人工取消或真实构建失败）时：
-- `build.yml` 的 `complete` job 会通过 `scripts/classify-runner-failure.mjs` 识别并向 Update Server
-  附带 `X-MyBuddy-Runner-Retryable: true` 请求头；Update Server 会在落盘失败并保留已完成目标后，
-  经退避等待自动执行 `Retry + Dispatch`（仅补跑未完成平台，上限 3 次）；人工取消绝不触发自动重试。
+- `build.yml` 的 `complete` job 为兼容现有部署，同时附带 `X-MyBuddy-Runner-Retryable: true`，与平台重试共用同一次数上限。
 - `native-downloads.yml` 等独立验证 workflow 由 `auto-retry-runner-drop.yml` 监听 `workflow_run`，
   在同样严格校验通过后退避调用 `rerun-failed-jobs`（最多自动重试 2 次）。
 

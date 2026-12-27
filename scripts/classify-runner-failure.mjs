@@ -120,7 +120,8 @@ function formatAcquiredFailureReason(acquiredFailures) {
  * Strictly determines whether a workflow run attempt failed exclusively because
  * GitHub hosted runner allocation timed out ("not acquired by Runner of type
  * hosted"), while rejecting manual cancellations, concurrency cancellations,
- * partial/in-progress states, and real build/test failures.
+ * partial/in-progress states, and real build/test failures. Managed builds can
+ * also retry failed and timed-out jobs, provided every cancellation is explained.
  */
 export function classifyJobsAndAnnotations({ jobs, annotationsByJobId = new Map(), excludeJobName = "" }) {
   if (!Array.isArray(jobs)) {
@@ -133,11 +134,16 @@ export function classifyJobsAndAnnotations({ jobs, annotationsByJobId = new Map(
   }
 
   const acquiredFailures = [];
+  let hasBuildFailure = false;
   for (const job of relevantJobs) {
     if (!job || job.status !== "completed") {
       return { retryable: false, summary: "incomplete_job", reason: "", acquiredFailures: [] };
     }
     if (job.conclusion === "success" || job.conclusion === "skipped") {
+      continue;
+    }
+    if (job.conclusion === "failure" || job.conclusion === "timed_out") {
+      hasBuildFailure = true;
       continue;
     }
     if (job.conclusion !== "cancelled") {
@@ -182,12 +188,16 @@ export function classifyJobsAndAnnotations({ jobs, annotationsByJobId = new Map(
     });
   }
 
+  if (hasBuildFailure) {
+    return { retryable: false, platformRetryable: true, summary: "non_runner_failure", reason: "", acquiredFailures };
+  }
   if (acquiredFailures.length === 0) {
     return { retryable: false, summary: "no_runner_acquisition_failure", reason: "", acquiredFailures: [] };
   }
 
   return {
     retryable: true,
+    platformRetryable: true,
     summary: "runner_not_acquired",
     reason: formatAcquiredFailureReason(acquiredFailures),
     acquiredFailures,
@@ -243,7 +253,7 @@ export async function classifyWorkflowRunFailure({
     if (!job || job.status !== "completed") {
       return { retryable: false, summary: "incomplete_job", reason: "", acquiredFailures: [] };
     }
-    if (job.conclusion === "success" || job.conclusion === "skipped") {
+    if (["success", "skipped", "failure", "timed_out"].includes(job.conclusion)) {
       continue;
     }
     if (job.conclusion !== "cancelled") {
@@ -256,10 +266,6 @@ export async function classifyWorkflowRunFailure({
       return { retryable: false, summary: "invalid_job_id", reason: "", acquiredFailures: [] };
     }
     candidateJobs.push(job);
-  }
-
-  if (candidateJobs.length === 0) {
-    return { retryable: false, summary: "no_runner_acquisition_failure", reason: "", acquiredFailures: [] };
   }
 
   const annotationsByJobId = new Map();
@@ -346,6 +352,7 @@ async function main() {
 
   writeGitHubOutput(process.env.GITHUB_OUTPUT, {
     retryable: result.retryable ? "true" : "false",
+    platform_retryable: result.platformRetryable ? "true" : "false",
     summary: result.summary,
     reason: result.reason,
   });
