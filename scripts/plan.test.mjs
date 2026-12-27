@@ -40,6 +40,44 @@ test("omits cached Core and completed Desktop targets from retry matrices", () =
   assert.deepEqual(matrices(selected).desktop.include.map(item => item.target), ["windows-x64"]);
   assert.throws(() => validatePlan(plan("bundle", { coreCachedTargets: ["linux-x64"] }), id), /invalid cached Core targets/);
 });
+test("three uploaded platforms are omitted and only the missing platform is built", () => {
+  const finished = ["darwin-x64", "windows-x64", "windows-arm64"];
+  const selected = validatePlan(plan("bundle", {
+    targets: ["darwin-arm64", ...finished],
+    coreStagedTargets: finished,
+    desktopCachedTargets: finished,
+  }), id);
+  const result = matrices(selected);
+  assert.deepEqual(result.platforms.include.map(item => item.target), ["darwin-arm64"]);
+  assert.equal(result.coreVerificationNeeded, true);
+  const desktopOnly = matrices(validatePlan({ ...selected, coreStagedTargets: selected.targets }, id));
+  assert.equal(desktopOnly.coreNeeded, false);
+  assert.deepEqual(desktopOnly.core.include, []);
+  assert.deepEqual(desktopOnly.platforms.include.map(item => [item.target, item.core_needed, item.desktop_needed]), [
+    ["darwin-arm64", false, true],
+  ]);
+  assert.equal(desktopOnly.coreVerificationNeeded, true);
+});
+test("staged Core still needs verification when no platform jobs remain", () => {
+  for (const mode of ["bundle", "core"]) {
+    const selected = validatePlan(plan(mode, {
+      coreCachedTargets: ["windows-x64"],
+      coreStagedTargets: ["darwin-arm64"],
+      ...(mode === "bundle" ? { desktopCachedTargets: ["darwin-arm64", "windows-x64"] } : {}),
+    }), id);
+    const result = matrices(selected);
+    assert.deepEqual(result.platforms.include, []);
+    assert.equal(result.coreVerificationNeeded, true);
+    const verified = matrices({ ...selected, coreCachedTargets: selected.targets, coreStagedTargets: [] });
+    assert.equal(verified.coreVerificationNeeded, false);
+  }
+});
+test("staged Core must be in this task and distinct from verified Core", () => {
+  for (const coreStagedTargets of [null, "windows-x64", ["linux-x64"], ["windows-x64", "windows-x64"], ["darwin-arm64"]]) {
+    assert.throws(() => validatePlan(plan("bundle", { coreCachedTargets: ["darwin-arm64"], coreStagedTargets }), id), /invalid staged Core/);
+  }
+  assert.throws(() => validatePlan(plan("desktop", { coreStagedTargets: ["windows-x64"] }), id), /invalid staged Core/);
+});
 test("uses branded binaries and native Windows ARM64 runners", () => {
   const selected = validatePlan(plan("bundle", { targets: ["darwin-arm64", "windows-x64", "windows-arm64"] }), id);
   const definitions = matrices(selected).core.include;

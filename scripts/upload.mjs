@@ -3,19 +3,22 @@ import { createReadStream, readdirSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { uploadWithRetry } from "./upload-retry.mjs";
 import { fetchWithRetry } from "./request-retry.mjs";
-import { checkTaskState } from "./task-state.mjs";
+import { checkTaskState, taskAttemptHeaders } from "./task-state.mjs";
+import { orderDesktopUploads } from "./desktop-artifacts.mjs";
 
 const [component, target, ...inputs] = process.argv.slice(2);
 const base = new URL(process.env.UPDATE_SERVER_URL || "");
 const taskId = process.env.TASK_ID || "";
+const attempt = process.env.TASK_ATTEMPT;
 const secret = process.env.MYBUDDY_BUILD_SECRET || "";
 if (base.protocol !== "https:" || !/^bt_[a-f0-9]{24}$/.test(taskId) || !["core", "desktop"].includes(component) || !inputs.length || !secret) throw new Error("invalid upload configuration");
 const files = inputs.flatMap((input) => statSync(input).isDirectory() ? readdirSync(input, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${input}/${entry.name}`) : [input]);
 if (!files.length) throw new Error("no artifacts found");
-const auth = { Authorization: `Bearer ${secret}` };
+if (component === "desktop") orderDesktopUploads(target, files);
+const auth = { Authorization: `Bearer ${secret}`, ...taskAttemptHeaders(attempt) };
 const artifactURL = (filename, suffix = "") => new URL(`/releases/ci/v1/tasks/${taskId}/artifacts/${component}/${target}/${encodeURIComponent(filename)}${suffix}`, base);
 
-await checkTaskState({ serverURL: base, taskId, secret });
+await checkTaskState({ serverURL: base, taskId, secret, attempt });
 
 async function hasRegisteredArtifact(filename, size, digest) {
   const response = await fetchWithRetry(artifactURL(filename), { headers: auth, redirect: "error" },

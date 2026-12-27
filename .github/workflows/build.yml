@@ -37,6 +37,7 @@ jobs:
       desktop_branch: ${{ steps.plan.outputs.desktop_branch }}
       desktop_runtime: ${{ steps.plan.outputs.desktop_runtime }}
       core_needed: ${{ steps.plan.outputs.core_needed }}
+      core_verification_needed: ${{ steps.plan.outputs.core_verification_needed }}
       desktop_needed: ${{ steps.plan.outputs.desktop_needed }}
       platform_matrix: ${{ steps.plan.outputs.platform_matrix }}
       task_attempt: ${{ steps.plan.outputs.task_attempt }}
@@ -54,7 +55,7 @@ jobs:
   verify-core:
     environment: MYBUDDY
     needs: prepare
-    if: (needs.prepare.outputs.mode == 'core' || needs.prepare.outputs.mode == 'bundle') && needs.prepare.outputs.core_needed == 'true'
+    if: needs.prepare.outputs.core_verification_needed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -160,6 +161,7 @@ jobs:
     secrets: inherit
     with:
       task_id: ${{ inputs.task_id }}
+      task_attempt: ${{ needs.prepare.outputs.task_attempt }}
       platform_matrix: ${{ format('{{"include":[{0}]}}', toJSON(matrix)) }}
       core_needed: ${{ matrix.core_needed }}
       desktop_needed: ${{ matrix.desktop_needed }}
@@ -189,7 +191,8 @@ jobs:
         with: { node-version: 24 }
       - id: classify
         name: Classify runner acquisition failure
-        if: always() && (needs.platforms.result == 'cancelled' || needs.platforms.result == 'failure' || needs.verify-core.result == 'cancelled' || needs.verify-core.result == 'failure')
+        if: always() && needs.prepare.result == 'success' && (needs.platforms.result == 'cancelled' || needs.verify-core.result == 'cancelled')
+        continue-on-error: true
         timeout-minutes: 2
         run: node scripts/classify-runner-failure.mjs --exclude-job complete
         env:
@@ -201,22 +204,35 @@ jobs:
       - name: Report task result
         shell: bash
         run: |
+          PREPARE='${{ needs.prepare.result }}'
           MODE='${{ needs.prepare.outputs.mode }}'
           VERIFY='${{ needs.verify-core.result }}'
-          CORE='${{ needs.platforms.result }}'
-          DESKTOP='${{ needs.platforms.result }}'
+          PLATFORMS='${{ needs.platforms.result }}'
           SUCCESS=false
           CORE_VERIFIED=false
           CORE_NEEDED='${{ needs.prepare.outputs.core_needed }}'
+          VERIFY_NEEDED='${{ needs.prepare.outputs.core_verification_needed }}'
           DESKTOP_NEEDED='${{ needs.prepare.outputs.desktop_needed }}'
-          if [ "$MODE" = core ] && { [ "$CORE" = success ] || [ "$CORE_NEEDED" = false ]; }; then SUCCESS=true; fi
-          if [ "$MODE" = desktop ] && { [ "$DESKTOP" = success ] || [ "$DESKTOP_NEEDED" = false ]; }; then SUCCESS=true; fi
-          if [ "$MODE" = bundle ] && { [ "$CORE" = success ] || [ "$CORE_NEEDED" = false ]; } && { [ "$DESKTOP" = success ] || [ "$DESKTOP_NEEDED" = false ]; }; then SUCCESS=true; fi
-          if [ "$CORE_NEEDED" = true ] && [ "$VERIFY" != success ]; then SUCCESS=false; fi
-          if { [ "$MODE" = core ] || [ "$MODE" = bundle ]; } && { [ "$VERIFY" = success ] || [ "$CORE_NEEDED" = false ]; }; then CORE_VERIFIED=true; fi
-          node scripts/complete.mjs "$SUCCESS" "${RUNNER_FAILURE_REASON:-verify=$VERIFY core=$CORE desktop=$DESKTOP}" "$CORE_VERIFIED"
+          export PLATFORM_RETRY=false
+          if [[ "$PREPARE" == success ]]; then
+            if [[ "$MODE" == core || "$MODE" == bundle ]]; then
+              if [[ "$VERIFY" == success || ( "$VERIFY_NEEDED" == false && "$VERIFY" == skipped ) ]]; then CORE_VERIFIED=true; fi
+            fi
+            if [[ "$MODE" == desktop || "$CORE_VERIFIED" == true ]]; then
+              if [[ "$PLATFORMS" == success || ( "$PLATFORMS" == skipped && "$CORE_NEEDED" == false && "$DESKTOP_NEEDED" == false ) ]]; then SUCCESS=true; fi
+            fi
+            # A cancelled matrix can mean no runner, a timeout or a manual stop.
+            # Require positive GitHub evidence even when another job also failed.
+            if [[ "$VERIFY" == cancelled || "$PLATFORMS" == cancelled ]]; then
+              PLATFORM_RETRY="${CLASSIFIED_RETRY:-false}"
+            elif [[ "$VERIFY" == failure || "$PLATFORMS" == failure ]]; then
+              PLATFORM_RETRY=true
+            fi
+          fi
+          node scripts/complete.mjs "$SUCCESS" "${RUNNER_FAILURE_REASON:-verify=$VERIFY core=$PLATFORMS desktop=$PLATFORMS}" "$CORE_VERIFIED"
         env:
           MYBUDDY_BUILD_SECRET: ${{ secrets.MYBUDDY_BUILD_SECRET }}
           TASK_ATTEMPT: ${{ needs.prepare.outputs.task_attempt }}
           RUNNER_RETRYABLE: ${{ steps.classify.outputs.retryable }}
+          CLASSIFIED_RETRY: ${{ steps.classify.outputs.platform_retryable }}
           RUNNER_FAILURE_REASON: ${{ steps.classify.outputs.reason }}

@@ -50,6 +50,10 @@ export function validatePlan(plan, expectedTaskId) {
   if (!Array.isArray(plan.targets) || plan.targets.length < 1 || new Set(plan.targets).size !== plan.targets.length || plan.targets.some((target) => !targetDefinitions[target])) throw new Error("invalid task targets");
   const cached = plan.coreCachedTargets || [];
   if (!Array.isArray(cached) || new Set(cached).size !== cached.length || cached.some((target) => !plan.targets.includes(target)) || plan.mode === "desktop" && cached.length) throw new Error("invalid cached Core targets");
+  const { coreStagedTargets: staged = [] } = plan;
+  if (!Array.isArray(staged) || new Set(staged).size !== staged.length ||
+      staged.some((target) => !plan.targets.includes(target) || cached.includes(target)) ||
+      (plan.mode === "desktop" && staged.length)) throw new Error("invalid staged Core targets");
   const desktopCached = plan.desktopCachedTargets || [];
   if (!Array.isArray(desktopCached) || new Set(desktopCached).size !== desktopCached.length || desktopCached.some((target) => !plan.targets.includes(target)) || plan.mode === "core" && desktopCached.length) throw new Error("invalid cached Desktop targets");
   const sourceNames = Object.keys(plan.sources || {}).sort();
@@ -76,19 +80,23 @@ export function validatePlan(plan, expectedTaskId) {
 }
 
 export function matrices(plan) {
-  const cached = new Set(plan.coreCachedTargets || []);
+  // Same-task uploads can feed Desktop, but require verification before release.
+  const staged = plan.coreStagedTargets || [];
+  const coreAvailable = new Set([...(plan.coreCachedTargets || []), ...staged]);
   const desktopCached = new Set(plan.desktopCachedTargets || []);
   const { desktopBranch, desktopRuntime } = resolveDesktopSelection(plan);
-  const core = plan.targets.filter((target) => !cached.has(target)).map((target) => ({ target, ...targetDefinitions[target], os: targetDefinitions[target].coreOS }));
+  const core = plan.targets.filter((target) => !coreAvailable.has(target)).map((target) => ({ target, ...targetDefinitions[target], os: targetDefinitions[target].coreOS }));
   const desktop = plan.targets.filter((target) => !desktopCached.has(target)).map((target) => ({ target, ...targetDefinitions[target], os: targetDefinitions[target].desktopOS }));
   const platforms = plan.targets.map((target) => ({
     target, ...targetDefinitions[target],
-    core_needed: plan.mode !== "desktop" && !cached.has(target),
+    core_needed: plan.mode !== "desktop" && !coreAvailable.has(target),
     desktop_needed: plan.mode !== "core" && !desktopCached.has(target),
   })).filter((item) => item.core_needed || item.desktop_needed);
+  const coreNeeded = platforms.some(item => item.core_needed);
   return {
     core: { include: core }, desktop: { include: desktop }, platforms: { include: platforms },
-    coreNeeded: platforms.some(item => item.core_needed),
+    coreNeeded,
+    coreVerificationNeeded: coreNeeded || staged.length > 0,
     desktopNeeded: platforms.some(item => item.desktop_needed),
     desktopBranch,
     desktopRuntime,

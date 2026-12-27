@@ -34,6 +34,7 @@ test("classifies pure hosted runner acquisition timeout as retryable while exclu
 
   const result = classifyJobsAndAnnotations({ jobs, annotationsByJobId, excludeJobName: "complete" });
   assert.equal(result.retryable, true);
+  assert.equal(result.platformRetryable, true);
   assert.equal(result.summary, "runner_not_acquired");
   assert.match(result.reason, /^runner_unavailable: macos-26 \(The job was not acquired by Runner of type hosted/);
   assert.equal(result.acquiredFailures.length, 1);
@@ -93,7 +94,32 @@ test("rejects concurrency cancellation and real build failures", () => {
     ]),
   });
   assert.equal(mixedFailure.retryable, false);
+  assert.equal(mixedFailure.platformRetryable, true);
   assert.equal(mixedFailure.summary, "non_runner_failure");
+});
+
+test("managed retry distinguishes timeouts and mixed build failures from manual cancellations", async () => {
+  const classify = (jobs, message) => classifyWorkflowRunFailure({
+    repository: "example/runner", runId: "100", runAttempt: "1",
+    fetchImpl: async (url) => url.includes("/attempts/1/jobs")
+      ? jsonResponse({ jobs, total_count: jobs.length })
+      : jsonResponse([{ message }]),
+  });
+  const timeout = await classify([{ id: 1, status: "completed", conclusion: "timed_out", steps: [{}] }]);
+  assert.equal(timeout.retryable, false);
+  assert.equal(timeout.platformRetryable, true);
+  const jobs = [
+    { id: 1, name: "verify-core", status: "completed", conclusion: "failure", steps: [{}] },
+    { id: 2, name: "platforms (darwin-arm64) / core", status: "completed", conclusion: "cancelled", steps: [] },
+  ];
+  const unavailable = await classify(jobs, "The job was not acquired by Runner of type hosted even after multiple attempts");
+  assert.equal(unavailable.retryable, false);
+  assert.equal(unavailable.platformRetryable, true);
+  for (const reason of ["The run was canceled by @user", "The operation was canceled", "unknown"]) {
+    const manual = await classify(jobs, reason);
+    assert.equal(manual.retryable, false);
+    assert.ok(!manual.platformRetryable);
+  }
 });
 
 test("fetches attempt jobs and check-run annotations via GitHub API and fails closed on API errors", async () => {

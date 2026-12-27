@@ -29,6 +29,8 @@ test("supports explicit desktop_runtime routing for Electron and Tauri in the un
   assert.match(mainWorkflow, /desktop_runtime: \$\{\{ steps\.plan\.outputs\.desktop_runtime \}\}/);
   assert.match(mainWorkflow, /run-name: MyBuddy managed build \(\$\{\{ inputs\.task_id \}\}\)/);
   assert.match(mainWorkflow, /TASK_ATTEMPT: \$\{\{ needs\.prepare\.outputs\.task_attempt \}\}/);
+  assert.equal(load(mainWorkflow).jobs.platforms.with.task_attempt, "${{ needs.prepare.outputs.task_attempt }}");
+  assert.equal(load(platformWorkflow).env.TASK_ATTEMPT, "${{ inputs.task_attempt }}");
   assert.match(mainWorkflow, /desktop_runtime: \$\{\{ needs\.prepare\.outputs\.desktop_runtime \}\}/);
   const platform = load(platformWorkflow);
   assert.deepEqual(platform.on.workflow_call.inputs.desktop_runtime, { type: "string", required: true });
@@ -42,33 +44,51 @@ test("supports explicit desktop_runtime routing for Electron and Tauri in the un
   assert.match(platformWorkflow, /if \[ "\$\{\{ inputs\.desktop_runtime \}\}" = tauri \]; then\n\s+DESKTOP_CMD="node \$GITHUB_WORKSPACE\/scripts\/build-tauri-desktop\.mjs \$\{\{ matrix\.platform \}\} \$\{\{ matrix\.arch \}\}"/);
 });
 
-test("completion accepts verified Core reuse and still rejects failed required work", () => {
+test("only failed work requests retry and staged Core must pass verification", () => {
   const fetchPlan = readFileSync(new URL('./fetch-plan.mjs', import.meta.url), 'utf8');
   assert.ok(fetchPlan.includes('core_needed=${result.coreNeeded}'));
+  assert.ok(fetchPlan.includes('core_verification_needed=${result.coreVerificationNeeded}'));
   assert.ok(fetchPlan.includes('desktop_needed=${result.desktopNeeded}'));
+  const jobs = load(mainWorkflow).jobs;
+  assert.equal(jobs.prepare.outputs.core_verification_needed, '${{ steps.plan.outputs.core_verification_needed }}');
+  assert.equal(jobs["verify-core"].if, "needs.prepare.outputs.core_verification_needed == 'true'");
+  assert.equal(jobs.platforms.strategy['fail-fast'], false);
   const targets = ['windows-x64'];
-  for (const [mode, verify, platform, cached, expected, expectedCoreVerified] of [
-    ['desktop', 'skipped', 'success', false, 'true', 'false'],
-    ['desktop', 'skipped', 'failure', false, 'false', 'false'],
-    ['bundle', 'failure', 'success', false, 'false', 'false'],
-    ['bundle', 'skipped', 'success', false, 'false', 'false'],
-    ['bundle', 'success', 'failure', false, 'false', 'true'],
-    ['bundle', 'success', 'success', false, 'true', 'true'],
-    ['bundle', 'skipped', 'skipped', true, 'true', 'true'],
+  const cached = { coreCachedTargets: targets, desktopCachedTargets: targets };
+  const staged = { coreStagedTargets: targets, desktopCachedTargets: targets };
+  // Expected values are task success / Core verified / retry allowed.
+  for (const [mode, verify, platform, plan, expected, classified = '', prepare = 'success'] of [
+    ['desktop', 'skipped', 'success', {}, 'true/false/false'],
+    ['desktop', 'skipped', 'failure', {}, 'false/false/true'],
+    ['bundle', 'failure', 'success', {}, 'false/false/true'],
+    ['bundle', 'skipped', 'success', {}, 'false/false/false'],
+    ['bundle', 'success', 'failure', {}, 'false/true/true'],
+    ['bundle', 'success', 'success', {}, 'true/true/false'],
+    ['bundle', 'skipped', 'skipped', cached, 'true/true/false'],
+    ['bundle', 'failure', 'skipped', staged, 'false/false/true'],
+    ['bundle', 'skipped', 'skipped', staged, 'false/false/false'],
+    ['bundle', 'success', 'skipped', staged, 'true/true/false'],
+    ['bundle', 'failure', 'cancelled', {}, 'false/false/true', 'true'],
+    ['bundle', 'failure', 'cancelled', {}, 'false/false/false', 'false'],
+    ['bundle', 'success', 'cancelled', {}, 'false/true/false'],
+    ['bundle', 'success', 'cancelled', {}, 'false/true/true', 'true'],
+    ['core', 'cancelled', 'skipped', { coreStagedTargets: targets }, 'false/false/true', 'true'],
+    ['bundle', 'failure', 'failure', {}, 'false/false/false', '', 'failure'],
   ]) {
-    const requirements = matrices({ mode, targets, ...(cached ? { coreCachedTargets: targets, desktopCachedTargets: targets } : {}) });
+    const requirements = matrices({ mode, targets, ...plan });
     const values = {
+      'needs.prepare.result': prepare,
       'needs.prepare.outputs.mode': mode,
       'needs.prepare.outputs.core_needed': String(requirements.coreNeeded),
+      'needs.prepare.outputs.core_verification_needed': String(requirements.coreVerificationNeeded),
       'needs.prepare.outputs.desktop_needed': String(requirements.desktopNeeded),
       'needs.verify-core.result': verify,
       'needs.platforms.result': platform,
     };
-    const body = mainWorkflow.split('      - name: Report task result')[1].split('        run: |\n')[1].split('        env:')[0]
-      .replace(/^ {10}/gm, '')
+    const body = jobs.complete.steps.find(step => step.name === 'Report task result').run
       .replace(/\$\{\{ ([^}]+) \}\}/g, (_, key) => { assert.ok(key in values); return values[key]; })
-      .replace(/node scripts\/complete\.mjs[^\n]*/, 'printf "%s/%s" "$SUCCESS" "$CORE_VERIFIED"');
-    assert.equal(execFileSync('bash', ['-e', '-c', body], { encoding: 'utf8' }), `${expected}/${expectedCoreVerified}`, `${mode}/${verify}/${platform}`);
+      .replace(/node scripts\/complete\.mjs[^\n]*/, 'printf "%s/%s/%s" "$SUCCESS" "$CORE_VERIFIED" "$PLATFORM_RETRY"');
+    assert.equal(execFileSync('bash', ['-e', '-c', body], { encoding: 'utf8', env: { CLASSIFIED_RETRY: classified } }), expected, `${mode}/${verify}/${platform}`);
   }
 });
 
@@ -230,7 +250,7 @@ test("download authentication stays in trusted prefetch steps and both bundles a
 
 test("verifies frozen Core source before completing a parallel platform build", () => {
   assert.match(mainWorkflow, /platforms:\n    needs: prepare/);
-  assert.match(mainWorkflow, /if \[ "\$CORE_NEEDED" = true \] && \[ "\$VERIFY" != success \]; then SUCCESS=false; fi/);
+  assert.match(mainWorkflow, /VERIFY_NEEDED='\$\{\{ needs\.prepare\.outputs\.core_verification_needed \}\}'/);
   assert.match(platformWorkflow, /needs: core/);
   const verifier = readFileSync(new URL("./verify-core.sh", import.meta.url), "utf8");
   assert.match(verifier, /cargo fmt --all -- --check/);
@@ -269,6 +289,10 @@ test("platform jobs preserve cross-task Core caches, Tauri dependency reuse, and
   assert.match(platformWorkflow, /key: desktop-v2-.*inputs.source_commit.*inputs.core_commit.*hashFiles.*steps.update-config.outputs.digest/);
   assert.ok(platformWorkflow.indexOf('Restore packaged Desktop files') < platformWorkflow.indexOf('oven-sh/setup-bun'));
   assert.ok(platformWorkflow.indexOf('Collect Desktop artifacts') < platformWorkflow.indexOf('Reuse already uploaded task artifacts'));
+  const steps = load(platformWorkflow).jobs.desktop.steps;
+  const repair = steps.findIndex(step => step.env?.REBUILD_BLOCKMAPS);
+  assert.ok(steps.findIndex(step => step.id === "reuse-desktop") < repair && repair < steps.findIndex(step => step.id === "upload-desktop"));
+  assert.equal(steps[repair].env.MYBUDDY_BUILD_SECRET, undefined);
   assert.ok(platformWorkflow.indexOf('Upload Desktop packages to Update Server') < platformWorkflow.indexOf('Save packaged Desktop files on upload failure'));
   assert.ok(platformWorkflow.indexOf('Save packaged Desktop files on upload failure') < platformWorkflow.indexOf('Fail job after Desktop upload error'));
 });
@@ -372,6 +396,7 @@ test("classifies hosted runner acquisition drops in complete without leaking sec
   assert.equal(completeJob.steps[classifyIndex].env.GITHUB_TOKEN, "${{ github.token }}");
   assert.equal(completeJob.steps[classifyIndex].env.MYBUDDY_BUILD_SECRET, undefined);
   assert.equal(completeJob.steps[reportIndex].env.RUNNER_RETRYABLE, "${{ steps.classify.outputs.retryable }}");
+  assert.equal(completeJob.steps[reportIndex].env.CLASSIFIED_RETRY, "${{ steps.classify.outputs.platform_retryable }}");
   assert.equal(completeJob.steps[reportIndex].env.RUNNER_FAILURE_REASON, "${{ steps.classify.outputs.reason }}");
   assert.equal(completeJob.steps[reportIndex].env.GITHUB_TOKEN, undefined);
 

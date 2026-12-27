@@ -79,6 +79,7 @@ test("waits for delayed release registration and sends the exact authenticated r
   });
   assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Core-Verified"], "true");
   assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], undefined);
+  assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Platform-Retry"], undefined);
   assert.equal(failedWithVerifiedCore.calls[0].options.headers["X-MyBuddy-Task-Attempt"], "3");
   assert.deepEqual(JSON.parse(failedWithVerifiedCore.calls[0].body), { succeeded: false, reason: "desktop failed" });
 
@@ -88,12 +89,14 @@ test("waits for delayed release registration and sends the exact authenticated r
     succeeded: false,
     coreVerified: true,
     runnerRetryable: true,
+    platformRetry: true,
     reason: "runner_unavailable: macos-26",
     attempt: "1",
     request: retryableRunnerDrop.request,
     log: () => {},
   });
   assert.equal(retryableRunnerDrop.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], "true");
+  assert.equal(retryableRunnerDrop.calls[0].options.headers["X-MyBuddy-Platform-Retry"], "true");
   assert.deepEqual(JSON.parse(retryableRunnerDrop.calls[0].body), { succeeded: false, reason: "runner_unavailable: macos-26" });
 
   const succeededIgnoresRetryable = responder(200);
@@ -101,10 +104,24 @@ test("waits for delayed release registration and sends the exact authenticated r
     ...config,
     succeeded: true,
     runnerRetryable: true,
+    platformRetry: true,
     request: succeededIgnoresRetryable.request,
     log: () => {},
   });
   assert.equal(succeededIgnoresRetryable.calls[0].options.headers["X-MyBuddy-Runner-Retryable"], undefined);
+  assert.equal(succeededIgnoresRetryable.calls[0].options.headers["X-MyBuddy-Platform-Retry"], undefined);
+});
+
+test("verification failures request platform retry without promoting the uploaded Core", async () => {
+  const mock = responder(200);
+  await completeTask({ ...config, succeeded: false, platformRetry: true, attempt: "2", request: mock.request, log: () => {} });
+  const headers = mock.calls[0].options.headers;
+  assert.equal(headers.Authorization, "Bearer test-secret");
+  assert.equal(headers["X-MyBuddy-Task-Attempt"], "2");
+  assert.equal(headers["X-MyBuddy-Platform-Retry"], "true");
+  assert.equal(headers["X-MyBuddy-Core-Verified"], undefined);
+  assert.equal(headers["X-MyBuddy-Runner-Retryable"], undefined);
+  assert.throws(() => completeTask({ ...config, platformRetry: "true", request: mock.request }), /invalid completion/);
 });
 
 test("polls 202 Accepted asynchronously using bounded Retry-After until 200 OK", async () => {
